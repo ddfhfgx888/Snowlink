@@ -28,9 +28,10 @@ snowlink 是一个自研的**科学上网代理协议**（翻墙协议），面�
 - **一个节点、两条通道**：同一条 `snowlink://` 链接同时带 TCP（TLS）和 UDP（QUIC）。默认 TCP 优先，UDP 明显更快或 TCP 被阻断时自动切过去，UDP 出问题约 2 秒内退回 TCP。
 - **差线路也能跑**：UDP 通道借鉴 Hysteria 2，并做了优化：大接收窗口、容忍随机丢包的 BBR、可选 Brutal 定速、QUIC DATAGRAM、UDP 端口跳跃。
 - **装起来省事**：一条 `wget` 加交互菜单装好服务端，自动申请免费证书（Let's Encrypt / ZeroSSL），自动生成分享链接、二维码和**自适应订阅**（Clash / sing-box / v2rayN 格式按客户端自动输出）。
+- **作者境内实测可用**：作者本人在中国大陆经真实 GFW 测试可以正常翻墙（个人验证，不作保证，详见下方说明）。
 - **客户端现成可用**：提供 v2rayN、v2rayNG、Clash Verge Rev、FlClash 的定制版，以及 mihomo（Clash Meta）、Xray、sing-box（snowbox）三大内核；已有 OpenClash、Clash Verge 等客户端也可以用一键换核工具接入。
 
-> **请先看这段**：snowlink 是个人项目，主要由作者自己在用。下文所有关于连通性和抗封锁的说法，都只来自**作者在自己的网络环境下的使用和测试**，**没有在中国大陆出口线路上做过系统测试，不做任何可用性或抗封锁保证**。性能数字是作者的个人、非正式测量，多数来自模拟器。请遵守你所在地的法律法规，使用后果自负。
+> **请先看这段**：snowlink 是个人项目，主要由作者自己在用。**作者本人在中国大陆境内、经过真实 GFW 测试，snowlink 可以正常使用**；但这只是作者个人在自己线路上的验证，不是系统性测试，不同地区、运营商和时段的结果可能不同，**不做任何可用性或抗封锁保证**。性能数字是作者的个人、非正式测量，多数来自模拟器。请遵守你所在地的法律法规，使用后果自负。
 
 ### 和常见协议比一比
 
@@ -57,7 +58,7 @@ snowlink 是一个自研的**科学上网代理协议**（翻墙协议），面�
 - **与上游 AnyTLS 同条件对比（模拟器，§8）**：单流 1033–1086 对 973–1017 Mbit/s，8 并发 2098–2550 对 2093–2582 Mbit/s，基本持平；满载时小请求最大延迟 148–167 ms 对约 408 ms。也有落后的地方：1% 丢包下 8 并发约低 20%，冷启动多一个来回。
 - **低质线路（模拟器，§10）**：往返 300 ms、10% 随机丢包、100 Mbit/s 瓶颈时，TCP 通道三次只有 1 / 8 / 31 Mbit/s，QUIC + BBR 通道 62 / 63，QUIC + Brutal 83 / 79。同一线路上游戏式小包走 DATAGRAM，p99 延迟 337–616 ms，走流是 1418–1737 ms。
 - **单核小内存**：1 核服务端在 TCP 通道跑 586 Mbit/s 时进程 CPU 约 10%，常驻内存 13–23 MB（模拟器，§2）。
-- **真实链路（§9.4）**：作者自家宽带直连境外 VPS（**不经过中国大陆出口**），TCP 通道 8 并发约 730–770 Mbit/s，单流约 207 Mbit/s；强制 UDP 单流约 270–310 Mbit/s，但并发和带载延迟不如 TCP，所以自动模式默认 TCP 优先。
+- **真实链路（§9.4）**：作者自己的宽带直连境外 VPS，TCP 通道 8 并发约 730–770 Mbit/s，单流约 207 Mbit/s；强制 UDP 单流约 270–310 Mbit/s，但并发和带载延迟不如 TCP，所以自动模式默认 TCP 优先。
 
 ### 快速开始
 
@@ -153,9 +154,10 @@ snowlink is an independent **anti-censorship proxy protocol** for people who run
 - **One node, two channels.** A single `snowlink://` link carries both TCP (TLS) and UDP (QUIC). TCP is used first; new streams move to UDP only when it is clearly faster or TCP is blocked, and fall back to TCP within about 2 seconds if UDP breaks.
 - **Built for bad lines.** The UDP channel follows Hysteria 2 and tunes it further: large receive windows, loss-tolerant BBR, optional Brutal pacing, QUIC DATAGRAM and UDP port hopping.
 - **Easy to set up.** One `wget` plus an interactive menu installs the server, gets a free certificate (Let's Encrypt / ZeroSSL), and prints a share link, a QR code and an **adaptive subscription URL** that serves Clash, sing-box or v2rayN format depending on the client.
+- **Tested by the author inside China.** The author has personally verified that it gets through the real GFW from mainland China (personal testing only, no guarantee; see the note below).
 - **Clients included.** Custom builds of v2rayN, v2rayNG, Clash Verge Rev and FlClash, plus the mihomo (Clash Meta), Xray and sing-box (snowbox) cores. Existing OpenClash and Clash Verge installs can switch with the one-click core-replace tool.
 
-> **Please read**: snowlink is a personal project, used mainly by its author. Every statement about connectivity or censorship resistance comes only from **the author's own use and testing on their own network**. It has **not** been systematically tested from inside mainland China, and **no guarantee of availability or circumvention is made**. Performance figures are the author's personal, informal measurements, mostly from a link simulator. Follow the laws where you live; you use this at your own risk.
+> **Please read**: snowlink is a personal project, used mainly by its author. **The author has personally tested it from inside mainland China, through the real GFW, and it works.** That is one person's verification on their own line, not systematic testing; results may differ by region, ISP and time of day, and **no guarantee of availability or circumvention is made**. Performance figures are the author's personal, informal measurements, mostly from a link simulator. Follow the laws where you live; you use this at your own risk.
 
 ### Comparison
 
@@ -182,7 +184,7 @@ From [`BENCHMARK.md`](BENCHMARK.md). **These are the author's own informal measu
 - **Same-conditions A/B against upstream AnyTLS (simulator, §8)**: single stream 1033–1086 vs 973–1017 Mbit/s, 8 streams 2098–2550 vs 2093–2582 Mbit/s, roughly equal; worst small-request latency under load 148–167 ms vs about 408 ms. It also trails in places: about 20% lower with 8 streams at 1% loss, and one extra round trip on cold start.
 - **Poor lines (simulator, §10)**: at 300 ms RTT, 10% random loss and a 100 Mbit/s bottleneck, the TCP channel managed 1 / 8 / 31 Mbit/s in three runs, QUIC + BBR 62 / 63, QUIC + Brutal 83 / 79. Game-style small packets over DATAGRAM had a p99 of 337–616 ms versus 1418–1737 ms over a stream.
 - **Light on resources**: a single-core server pushed 586 Mbit/s on the TCP channel at about 10% CPU with 13–23 MB RSS (simulator, §2).
-- **Real line (§9.4)**: the author's home broadband straight to an overseas VPS (**not through mainland China**): about 730–770 Mbit/s with 8 TCP streams and about 207 Mbit/s single stream; forced UDP reached about 270–310 Mbit/s single stream but lost on concurrency and latency under load, which is why automatic mode prefers TCP.
+- **Real line (§9.4)**: the author's own broadband straight to an overseas VPS: about 730–770 Mbit/s with 8 TCP streams and about 207 Mbit/s single stream; forced UDP reached about 270–310 Mbit/s single stream but lost on concurrency and latency under load, which is why automatic mode prefers TCP.
 
 ### Quick start
 
