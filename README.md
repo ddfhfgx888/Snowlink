@@ -1,6 +1,6 @@
 <div align="center">
 
-# snowlink
+# Snowlink
 
 **看起来像普通 HTTPS 网站的代理协议：TCP 与 UDP 双通道自动切换，差线路有 Hysteria 2 式加速，一条命令装好服务端，主流客户端都有定制版。**
 
