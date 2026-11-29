@@ -20,9 +20,9 @@
 
 ## 中文
 
-### snowlink 是什么
+### Snowlink 是什么
 
-snowlink 是一个自研的**科学上网代理协议**（翻墙协议），面向需要稳定、快速、好部署的自建节点用户：
+Snowlink 是一个自研的**科学上网代理协议**（翻墙协议），面向需要稳定、快速、好部署的自建节点用户：
 
 - **外观就是一个 HTTPS 网站**：外层是标准 TLS，用服务端自己的真实证书（AnyTLS 思路）；认证在加密隧道里完成。不知道密钥的访问者和主动探测只会看到你放的伪装网站。
 - **一个节点、两条通道**：同一条 `snowlink://` 链接同时带 TCP（TLS）和 UDP（QUIC）。默认 TCP 优先，UDP 明显更快或 TCP 被阻断时自动切过去，UDP 出问题约 2 秒内退回 TCP。
@@ -31,13 +31,13 @@ snowlink 是一个自研的**科学上网代理协议**（翻墙协议），面�
 - **作者境内实测可用**：作者本人在中国大陆经真实 GFW 测试可以正常翻墙（个人验证，不作保证，详见下方说明）。
 - **客户端现成可用**：提供 v2rayN、v2rayNG、Clash Verge Rev、FlClash 的定制版，以及 mihomo（Clash Meta）、Xray、sing-box（snowbox）三大内核；已有 OpenClash、Clash Verge 等客户端也可以用一键换核工具接入。
 
-> **请先看这段**：snowlink 是个人项目，主要由作者自己在用。**作者本人在中国大陆境内、经过真实 GFW 测试，snowlink 可以正常使用**；但这只是作者个人在自己线路上的验证，不是系统性测试，不同地区、运营商和时段的结果可能不同，**不做任何可用性或抗封锁保证**。性能数字是作者的个人、非正式测量：真实链路数字为作者在中国大陆移动网络实测（个人非正式测量，不作保证），其余来自模拟器。请遵守你所在地的法律法规，使用后果自负。
+> **请先看这段**：Snowlink 是个人项目，主要由作者自己在用。**作者本人在中国大陆境内、经过真实 GFW 测试，Snowlink 可以正常使用**；但这只是作者个人在自己线路上的验证，不是系统性测试，不同地区、运营商和时段的结果可能不同，**不做任何可用性或抗封锁保证**。性能数字是作者的个人、非正式测量：真实链路数字为作者在中国大陆移动网络实测（个人非正式测量，不作保证），其余来自模拟器。请遵守你所在地的法律法规，使用后果自负。
 
 ### 和常见协议比一比
 
-尽量公允的对比。每个协议都有自己擅长的场景，snowlink 最大的短板是**新**：生态小、没有第三方审计、需要用定制客户端。
+尽量公允的对比。每个协议都有自己擅长的场景，Snowlink 最大的短板是**新**：生态小、没有第三方审计、需要用定制客户端。
 
-| | **snowlink** | **AnyTLS** | **VLESS + REALITY** | **Hysteria 2** |
+| | **Snowlink** | **AnyTLS** | **VLESS + REALITY** | **Hysteria 2** |
 |---|---|---|---|---|
 | 外层伪装 | 标准 TLS，自有证书；未认证者看到伪装网站 | 标准 TLS，自有证书；未认证者看到回落站 | 借用他人网站的 TLS 握手，不需要自己的域名和证书 | QUIC/HTTP3，未认证者看到伪装站；可选 Salamander 混淆 |
 | 承载 | **TCP + UDP 同一节点，自动切换** | 仅 TCP | 仅 TCP（UDP 经 TCP 转发） | 仅 UDP（QUIC） |
@@ -49,7 +49,7 @@ snowlink 是一个自研的**科学上网代理协议**（翻墙协议），面�
 | 客户端生态 | 需定制版客户端 / 内核（本仓库提供） | mihomo、sing-box 等原版已支持 | 几乎所有主流客户端 | 几乎所有主流客户端 |
 | 成熟度 | 新项目，个人维护，未经审计 | 较新 | 成熟，用户量大 | 成熟，用户量大 |
 
-**什么时候选 snowlink**：你想要 AnyTLS 那样的 TLS 网站外观，又希望在线路差时能自动用上 QUIC 加速、在 UDP 被限时自动退回 TCP，而且不想维护两个节点。**什么时候别选**：你没有域名又不想用自签名（REALITY 更合适），或者你需要原版客户端开箱即用。
+**什么时候选 Snowlink**：你想要 AnyTLS 那样的 TLS 网站外观，又希望在线路差时能自动用上 QUIC 加速、在 UDP 被限时自动退回 TCP，而且不想维护两个节点。**什么时候别选**：你没有域名又不想用自签名（REALITY 更合适），或者你需要原版客户端开箱即用。
 
 ### 性能（个人、非正式测量）
 
@@ -89,7 +89,7 @@ sudo bash install.sh     # 交互式菜单（中文默认，输入 l 切换英�
 | Android | v2rayNG Snowlink | `v2rayNG_*.apk` | 模拟器上测过内核三种模式；界面未实际操作 |
 | OpenWrt | OpenClash + 定制 mihomo | `mihomo-linux-*` | x86_64 作者路由器上运行；其他架构只编译 |
 
-已经在用 OpenClash、Clash Verge Rev、Mihomo Party、Clash Nyanpasu、nikki、ShellCrash 等？用 [`tools/replace-core/`](tools/replace-core/) 一键把内核换成支持 snowlink 的 mihomo（自动备份，可一键还原）。OpenClash 需关闭 Smart 内核模式，详见 [`forks/openclash/README.md`](forks/openclash/README.md)。
+已经在用 OpenClash、Clash Verge Rev、Mihomo Party、Clash Nyanpasu、nikki、ShellCrash 等？用 [`tools/replace-core/`](tools/replace-core/) 一键把内核换成支持 Snowlink 的 mihomo（自动备份，可一键还原）。OpenClash 需关闭 Smart 内核模式，详见 [`forks/openclash/README.md`](forks/openclash/README.md)。
 
 > macOS 版本均未签名，首次打开请右键 → 打开，或执行 `xattr -cr /Applications/<应用名>.app`。
 
@@ -146,9 +146,9 @@ sh forks/build.sh mihomo                         # 构建内核（sing-box、xra
 
 ## English
 
-### What is snowlink?
+### What is Snowlink?
 
-snowlink is an independent **anti-censorship proxy protocol** for people who run their own servers and want something fast, resilient and easy to deploy:
+Snowlink is an independent **anti-censorship proxy protocol** for people who run their own servers and want something fast, resilient and easy to deploy:
 
 - **Looks like an HTTPS website.** Standard outer TLS with the server's own real certificate (the AnyTLS approach), with authentication inside the encrypted tunnel. Visitors and active probes without the key just see your cover website.
 - **One node, two channels.** A single `snowlink://` link carries both TCP (TLS) and UDP (QUIC). TCP is used first; new streams move to UDP only when it is clearly faster or TCP is blocked, and fall back to TCP within about 2 seconds if UDP breaks.
@@ -157,13 +157,13 @@ snowlink is an independent **anti-censorship proxy protocol** for people who run
 - **Tested by the author inside China.** The author has personally verified that it gets through the real GFW from mainland China (personal testing only, no guarantee; see the note below).
 - **Clients included.** Custom builds of v2rayN, v2rayNG, Clash Verge Rev and FlClash, plus the mihomo (Clash Meta), Xray and sing-box (snowbox) cores. Existing OpenClash and Clash Verge installs can switch with the one-click core-replace tool.
 
-> **Please read**: snowlink is a personal project, used mainly by its author. **The author has personally tested it from inside mainland China, through the real GFW, and it works.** That is one person's verification on their own line, not systematic testing; results may differ by region, ISP and time of day, and **no guarantee of availability or circumvention is made**. Performance figures are the author's personal, informal measurements: the real-line figures were measured by the author in mainland China on China Mobile (personal, informal, no guarantee); the rest come from a link simulator. Follow the laws where you live; you use this at your own risk.
+> **Please read**: Snowlink is a personal project, used mainly by its author. **The author has personally tested it from inside mainland China, through the real GFW, and it works.** That is one person's verification on their own line, not systematic testing; results may differ by region, ISP and time of day, and **no guarantee of availability or circumvention is made**. Performance figures are the author's personal, informal measurements: the real-line figures were measured by the author in mainland China on China Mobile (personal, informal, no guarantee); the rest come from a link simulator. Follow the laws where you live; you use this at your own risk.
 
 ### Comparison
 
-An attempt at a fair comparison. Each protocol has its strengths; snowlink's biggest weakness is that it is **new**: a small ecosystem, no third-party audit, and custom clients required.
+An attempt at a fair comparison. Each protocol has its strengths; Snowlink's biggest weakness is that it is **new**: a small ecosystem, no third-party audit, and custom clients required.
 
-| | **snowlink** | **AnyTLS** | **VLESS + REALITY** | **Hysteria 2** |
+| | **Snowlink** | **AnyTLS** | **VLESS + REALITY** | **Hysteria 2** |
 |---|---|---|---|---|
 | Camouflage | Standard TLS with own cert; unauthenticated users see a cover site | Standard TLS with own cert; fallback site | Borrows another site's TLS handshake; no own domain or cert needed | QUIC/HTTP3 with masquerade site; optional Salamander obfs |
 | Transport | **TCP + UDP in one node, automatic switching** | TCP only | TCP only (UDP over TCP) | UDP (QUIC) only |
@@ -175,7 +175,7 @@ An attempt at a fair comparison. Each protocol has its strengths; snowlink's big
 | Client support | Custom clients/cores (provided here) | Stock mihomo, sing-box, etc. | Almost every client | Almost every client |
 | Maturity | New, single maintainer, unaudited | Fairly new | Mature, widely used | Mature, widely used |
 
-**Choose snowlink** if you want AnyTLS-style TLS camouflage plus automatic QUIC speed-up on bad lines and automatic TCP fallback when UDP is throttled, all from one node. **Look elsewhere** if you have no domain and don't want self-signed certs (REALITY fits better), or you need stock clients to work out of the box.
+**Choose Snowlink** if you want AnyTLS-style TLS camouflage plus automatic QUIC speed-up on bad lines and automatic TCP fallback when UDP is throttled, all from one node. **Look elsewhere** if you have no domain and don't want self-signed certs (REALITY fits better), or you need stock clients to work out of the box.
 
 ### Performance (personal, informal measurements)
 
@@ -215,7 +215,7 @@ Download from **[Releases](https://github.com/ddfhfgx888/snowlink/releases/lates
 | Android | v2rayNG Snowlink | `v2rayNG_*.apk` | Core tested in all three modes on an emulator; UI not exercised |
 | OpenWrt | OpenClash + custom mihomo | `mihomo-linux-*` | Runs on the author's x86_64 router; other architectures build only |
 
-Already using OpenClash, Clash Verge Rev, Mihomo Party, Clash Nyanpasu, nikki or ShellCrash? [`tools/replace-core/`](tools/replace-core/) swaps in a snowlink-capable mihomo core with automatic backup and one-step restore. On OpenClash, turn off Smart core mode first; see [`forks/openclash/README.md`](forks/openclash/README.md).
+Already using OpenClash, Clash Verge Rev, Mihomo Party, Clash Nyanpasu, nikki or ShellCrash? [`tools/replace-core/`](tools/replace-core/) swaps in a Snowlink-capable mihomo core with automatic backup and one-step restore. On OpenClash, turn off Smart core mode first; see [`forks/openclash/README.md`](forks/openclash/README.md).
 
 > macOS builds are unsigned: right-click → Open the first time, or run `xattr -cr /Applications/<App>.app`.
 
@@ -270,6 +270,6 @@ Pushing a `v*` tag runs [`release.yml`](.github/workflows/release.yml), which bu
 
 ## License / 许可证
 
-The snowlink core is licensed under the **Apache License 2.0** ([`LICENSE`](LICENSE)). Patches under `forks/` follow their upstream licenses (GPL-3.0, GPL-3.0-or-later, MPL-2.0, MIT); see [`THIRD_PARTY.md`](THIRD_PARTY.md). The custom client builds are unofficial and not affiliated with their upstream projects.
+The Snowlink core is licensed under the **Apache License 2.0** ([`LICENSE`](LICENSE)). Patches under `forks/` follow their upstream licenses (GPL-3.0, GPL-3.0-or-later, MPL-2.0, MIT); see [`THIRD_PARTY.md`](THIRD_PARTY.md). The custom client builds are unofficial and not affiliated with their upstream projects.
 
-snowlink 核心采用 **Apache-2.0** 许可证；`forks/` 下各补丁遵循对应上游许可证，详见 [`THIRD_PARTY.md`](THIRD_PARTY.md)。定制客户端为非官方版本，与上游项目无关。
+Snowlink 核心采用 **Apache-2.0** 许可证；`forks/` 下各补丁遵循对应上游许可证，详见 [`THIRD_PARTY.md`](THIRD_PARTY.md)。定制客户端为非官方版本，与上游项目无关。
