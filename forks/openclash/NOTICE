@@ -1,0 +1,5 @@
+Upstream Project: vernesong/OpenClash (https://github.com/vernesong/OpenClash)
+License: MIT License (for OpenClash helper scripts and YAML templates here)
+
+Note: The custom mihomo core binary used by OpenClash (built from
+../mihomo/) is licensed under GNU General Public License v3.0 (GPL-3.0).

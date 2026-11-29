@@ -1,0 +1,265 @@
+From efa3864be4c8cabc3941dfe36341a1c8c353164a Mon Sep 17 00:00:00 2001
+From: snowlink <snowlink@localhost>
+Date: Sun, 29 Nov 2026 05:07:45 +0000
+Subject: [PATCH] Add snowlink editor and menu entry to the Avalonia desktop UI
+ (macOS/Linux)
+
+---
+ .../Views/AddServerWindow.axaml               | 169 ++++++++++++++++++
+ .../Views/AddServerWindow.axaml.cs            |  27 +++
+ v2rayN/v2rayN.Desktop/Views/MainWindow.axaml  |   1 +
+ .../v2rayN.Desktop/Views/MainWindow.axaml.cs  |   1 +
+ 4 files changed, 198 insertions(+)
+
+diff --git a/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml b/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml
+index aad4e3b5..72e53878 100644
+--- a/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml
++++ b/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml
+@@ -701,6 +701,175 @@
+                         Width="400"
+                         Margin="{StaticResource Margin4}" />
+                 </Grid>
++                <Grid
++                    x:Name="gridSnowlink"
++                    Grid.Row="2"
++                    ColumnDefinitions="300,Auto"
++                    IsVisible="False"
++                    RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
++                    <TextBlock
++                        Grid.Row="0"
++                        Grid.Column="0"
++                        Margin="{StaticResource Margin4}"
++                        VerticalAlignment="Center"
++                        Text="Key (base64url 32B)" />
++                    <TextBox
++                        x:Name="txtSnowlinkKey"
++                        Grid.Row="0"
++                        Grid.Column="1"
++                        Width="400"
++                        Margin="{StaticResource Margin4}" />
++                    <TextBlock
++                        Grid.Row="1"
++                        Grid.Column="0"
++                        Margin="{StaticResource Margin4}"
++                        VerticalAlignment="Center"
++                        Text="TCP Ports (ports)" />
++                    <TextBox
++                        x:Name="txtSnowlinkPorts"
++                        Grid.Row="1"
++                        Grid.Column="1"
++                        Width="400"
++                        Margin="{StaticResource Margin4}"
++                        PlaceholderText="443,8443" />
++                    <TextBlock
++                        Grid.Row="2"
++                        Grid.Column="0"
++                        Margin="{StaticResource Margin4}"
++                        VerticalAlignment="Center"
++                        Text="UDP Ports (udp)" />
++                    <TextBox
++                        x:Name="txtSnowlinkUdpPorts"
++                        Grid.Row="2"
++                        Grid.Column="1"
++                        Width="400"
++                        Margin="{StaticResource Margin4}"
++                        PlaceholderText="443,20000-20100" />
++                    <TextBlock
++                        Grid.Row="3"
++                        Grid.Column="0"
++                        Margin="{StaticResource Margin4}"
++                        VerticalAlignment="Center"
++                        Text="UDP Hop Interval (hop)" />
++                    <TextBox
++                        x:Name="txtSnowlinkHop"
++                        Grid.Row="3"
++                        Grid.Column="1"
++                        Width="400"
++                        Margin="{StaticResource Margin4}"
++                        PlaceholderText="30s (0 = off)" />
++                    <TextBlock
++                        Grid.Row="4"
++                        Grid.Column="0"
++                        Margin="{StaticResource Margin4}"
++                        VerticalAlignment="Center"
++                        Text="Transport Mode (udpmode)" />
++                    <ComboBox
++                        x:Name="cmbSnowlinkUdpMode"
++                        Grid.Row="4"
++                        Grid.Column="1"
++                        Width="400"
++                        Margin="{StaticResource Margin4}"
++                        IsEditable="True" />
++                    <TextBlock
++                        Grid.Row="5"
++                        Grid.Column="0"
++                        Margin="{StaticResource Margin4}"
++                        VerticalAlignment="Center"
++                        Text="SNI (sni)" />
++                    <TextBox
++                        x:Name="txtSnowlinkSni"
++                        Grid.Row="5"
++                        Grid.Column="1"
++                        Width="400"
++                        Margin="{StaticResource Margin4}" />
++                    <TextBlock
++                        Grid.Row="6"
++                        Grid.Column="0"
++                        Margin="{StaticResource Margin4}"
++                        VerticalAlignment="Center"
++                        Text="QUIC SNI (qsni)" />
++                    <TextBox
++                        x:Name="txtSnowlinkQuicSni"
++                        Grid.Row="6"
++                        Grid.Column="1"
++                        Width="400"
++                        Margin="{StaticResource Margin4}" />
++                    <TextBlock
++                        Grid.Row="7"
++                        Grid.Column="0"
++                        Margin="{StaticResource Margin4}"
++                        VerticalAlignment="Center"
++                        Text="Cert Pin (pin)" />
++                    <TextBox
++                        x:Name="txtSnowlinkPin"
++                        Grid.Row="7"
++                        Grid.Column="1"
++                        Width="400"
++                        Margin="{StaticResource Margin4}" />
++                    <TextBlock
++                        Grid.Row="8"
++                        Grid.Column="0"
++                        Margin="{StaticResource Margin4}"
++                        VerticalAlignment="Center"
++                        Text="Fingerprint (fp)" />
++                    <ComboBox
++                        x:Name="cmbSnowlinkFp"
++                        Grid.Row="8"
++                        Grid.Column="1"
++                        Width="400"
++                        Margin="{StaticResource Margin4}"
++                        IsEditable="True" />
++                    <TextBlock
++                        Grid.Row="9"
++                        Grid.Column="0"
++                        Margin="{StaticResource Margin4}"
++                        VerticalAlignment="Center"
++                        Text="Alt Servers (alt)" />
++                    <TextBox
++                        x:Name="txtSnowlinkAlt"
++                        Grid.Row="9"
++                        Grid.Column="1"
++                        Width="400"
++                        Margin="{StaticResource Margin4}"
++                        PlaceholderText="[2001:db8::7]" />
++                    <TextBlock
++                        Grid.Row="10"
++                        Grid.Column="0"
++                        Margin="{StaticResource Margin4}"
++                        VerticalAlignment="Center"
++                        Text="Up Mbps (up, 0=BBR)" />
++                    <TextBox
++                        x:Name="txtSnowlinkUp"
++                        Grid.Row="10"
++                        Grid.Column="1"
++                        Width="400"
++                        Margin="{StaticResource Margin4}" />
++                    <TextBlock
++                        Grid.Row="11"
++                        Grid.Column="0"
++                        Margin="{StaticResource Margin4}"
++                        VerticalAlignment="Center"
++                        Text="Down Mbps (down, 0=BBR)" />
++                    <TextBox
++                        x:Name="txtSnowlinkDown"
++                        Grid.Row="11"
++                        Grid.Column="1"
++                        Width="400"
++                        Margin="{StaticResource Margin4}" />
++                    <TextBlock
++                        Grid.Row="12"
++                        Grid.Column="0"
++                        Margin="{StaticResource Margin4}"
++                        VerticalAlignment="Center"
++                        Text="UDP Split (split=1)" />
++                    <ToggleSwitch
++                        x:Name="togSnowlinkSplit"
++                        Grid.Row="12"
++                        Grid.Column="1"
++                        Margin="{StaticResource Margin4}"
++                        HorizontalAlignment="Left" />
++                </Grid>
+                 <Grid
+                     x:Name="gridNaive"
+                     Grid.Row="2"
+diff --git a/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml.cs b/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml.cs
+index db4994f2..084f79c4 100644
+--- a/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml.cs
++++ b/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml.cs
+@@ -132,6 +132,22 @@ public partial class AddServerWindow : WindowBase<AddServerViewModel>
+                             this.Bind(ViewModel, vm => vm.SelectedSource.Password, v => v.txtId11.Text).DisposeWith(currentTypeDisposables);
+                             break;
+ 
++                        case EConfigType.Snowlink:
++                            this.Bind(ViewModel, vm => vm.SelectedSource.Password, v => v.txtSnowlinkKey.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.Ports, v => v.txtSnowlinkPorts.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SnowlinkUdpPorts, v => v.txtSnowlinkUdpPorts.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.HopInterval, v => v.txtSnowlinkHop.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SnowlinkUdpMode, v => v.cmbSnowlinkUdpMode.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SelectedSource.Sni, v => v.txtSnowlinkSni.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SnowlinkQuicSni, v => v.txtSnowlinkQuicSni.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SnowlinkCertPin, v => v.txtSnowlinkPin.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SnowlinkFingerprint, v => v.cmbSnowlinkFp.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SnowlinkAltServers, v => v.txtSnowlinkAlt.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.UpMbps, v => v.txtSnowlinkUp.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.DownMbps, v => v.txtSnowlinkDown.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SnowlinkSplit, v => v.togSnowlinkSplit.IsChecked).DisposeWith(currentTypeDisposables);
++                            break;
++
+                         case EConfigType.Naive:
+                             this.Bind(ViewModel, vm => vm.SelectedSource.Username, v => v.txtId12.Text).DisposeWith(currentTypeDisposables);
+                             this.Bind(ViewModel, vm => vm.SelectedSource.Password, v => v.txtSecurity12.Text).DisposeWith(currentTypeDisposables);
+@@ -294,6 +310,17 @@ public partial class AddServerWindow : WindowBase<AddServerViewModel>
+                 gridFinalmask.IsVisible = false;
+                 break;
+ 
++            case EConfigType.Snowlink:
++                gridSnowlink.IsVisible = true;
++                sepa2.IsVisible = false;
++                gridTransport.IsVisible = false;
++                gridTls.IsVisible = false;
++                gridFinalmask.IsVisible = false;
++                cmbCoreType.IsEnabled = true;
++                cmbSnowlinkUdpMode.ItemsSource = ServiceLib.Handler.Fmt.SnowlinkFmt.UdpModes;
++                cmbSnowlinkFp.ItemsSource = ServiceLib.Handler.Fmt.SnowlinkFmt.Fingerprints;
++                break;
++
+             case EConfigType.Naive:
+                 gridNaive.IsVisible = true;
+                 sepa2.IsVisible = false;
+diff --git a/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml b/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml
+index 208ae01d..d8a9c4cd 100644
+--- a/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml
++++ b/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml
+@@ -51,6 +51,7 @@
+                         <Separator />
+                         <MenuItem x:Name="menuAddTuicServer" Header="{x:Static resx:ResUI.menuAddTuicServer}" />
+                         <MenuItem x:Name="menuAddAnytlsServer" Header="{x:Static resx:ResUI.menuAddAnytlsServer}" />
++                        <MenuItem x:Name="menuAddSnowlinkServer" Header="Add [Snowlink] server" />
+                         <MenuItem x:Name="menuAddNaiveServer" Header="{x:Static resx:ResUI.menuAddNaiveServer}" />
+                     </MenuItem>
+ 
+diff --git a/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml.cs b/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml.cs
+index 650917b5..89051279 100644
+--- a/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml.cs
++++ b/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml.cs
+@@ -51,6 +51,7 @@ public partial class MainWindow : WindowBase<MainWindowViewModel>
+             this.BindCommand(ViewModel, vm => vm.AddTuicServerCmd, v => v.menuAddTuicServer).DisposeWith(disposables);
+             this.BindCommand(ViewModel, vm => vm.AddWireguardServerCmd, v => v.menuAddWireguardServer).DisposeWith(disposables);
+             this.BindCommand(ViewModel, vm => vm.AddAnytlsServerCmd, v => v.menuAddAnytlsServer).DisposeWith(disposables);
++            this.BindCommand(ViewModel, vm => vm.AddSnowlinkServerCmd, v => v.menuAddSnowlinkServer).DisposeWith(disposables);
+             this.BindCommand(ViewModel, vm => vm.AddNaiveServerCmd, v => v.menuAddNaiveServer).DisposeWith(disposables);
+             this.BindCommand(ViewModel, vm => vm.AddMasqueServerCmd, v => v.menuAddMasqueServer).DisposeWith(disposables);
+             this.BindCommand(ViewModel, vm => vm.AddCustomServerCmd, v => v.menuAddCustomServer).DisposeWith(disposables);
+-- 
+2.55.0.windows.3
+

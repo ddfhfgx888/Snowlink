@@ -1,0 +1,799 @@
+From f3cd14570438a83117aa162897cd0e89fdde9449 Mon Sep 17 00:00:00 2001
+From: snowlink <snowlink@localhost>
+Date: Sun, 29 Nov 2026 12:20:38 +0000
+Subject: [PATCH] FlClash Snowlink: snowlink:// links, own identity, no update
+ check
+
+- snowlink:// in the share-link schemes; the Go wrapper encodes a proxy back
+  to its link when it carries `uri` alone (test included); the YAML editor
+  knows type: snowlink and its fields
+- core/go.mod requires snowlink.local (replace ../../../.. = the snowlink repo
+  root from forks/flclash/src/core); build.sh makes it absolute
+- installs next to the stock app: Android id io.github.snowlink.flclash and
+  label "FlClash Snowlink"; desktop name "FlClash Snowlink", Windows data dir
+  io.github.snowlink\FlClash Snowlink, own installer AppId and uninstall paths,
+  macOS/Linux id io.github.snowlink.flclash, helper service
+  FlClashSnowlinkHelperService on port 47891 (Linux: flclash-snowlink-helper)
+- desktop registers only flclash://, leaving clash:// to the Clash client
+  already installed
+- update check always reports this build current: an upstream release has no
+  snowlink outbound
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ android/app/build.gradle.kts                  |  3 +-
+ .../common/src/main/res/values/strings.xml    |  2 +-
+ build_config.yaml                             |  4 +-
+ core/go.mod                                   |  9 ++++-
+ core/go.sum                                   | 37 +++++++++++++++----
+ core/share_link.go                            | 19 ++++++++++
+ core/share_link_snowlink_test.go              | 32 ++++++++++++++++
+ lib/common/constant.dart                      | 11 +++---
+ lib/common/protocol.dart                      |  4 ++
+ lib/common/request.dart                       | 11 ++----
+ lib/common/window.dart                        |  4 +-
+ lib/features/editor/clash_schema.dart         | 24 ++++++++++++
+ linux/CMakeLists.txt                          |  4 +-
+ linux/packaging/deb/make_config.yaml          |  4 +-
+ linux/packaging/rpm/make_config.yaml          |  4 +-
+ macos/Runner/Configs/AppInfo.xcconfig         |  2 +-
+ services/helper/src/service/hub.rs            | 12 +++---
+ services/helper/src/service/linux.rs          | 16 ++++----
+ services/helper/src/service/owner.rs          |  4 +-
+ services/helper/src/service/peer.rs           |  2 +-
+ services/helper/src/service/windows.rs        |  2 +-
+ test/tool/packaging_config_test.dart          |  2 +-
+ windows/CMakeLists.txt                        |  8 ++--
+ windows/packaging/exe/inno_setup.iss          | 12 +++---
+ windows/packaging/exe/make_config.yaml        |  6 +--
+ windows/runner/Runner.rc                      |  6 +--
+ 26 files changed, 175 insertions(+), 69 deletions(-)
+ create mode 100644 core/share_link_snowlink_test.go
+
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index d2dc4a2..a1ba74e 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -33,7 +33,8 @@ android {
+     }
+ 
+     defaultConfig {
+-        applicationId = "com.follow.clash"
++        // A separate id, so it installs alongside the stock FlClash; namespace and channels stay as upstream.
++        applicationId = "io.github.snowlink.flclash"
+         minSdk = flutter.minSdkVersion
+         targetSdk = libs.versions.targetSdk.get().toInt()
+         versionCode = flutter.versionCode
+diff --git a/android/common/src/main/res/values/strings.xml b/android/common/src/main/res/values/strings.xml
+index 1e795f3..a2c2b22 100644
+--- a/android/common/src/main/res/values/strings.xml
++++ b/android/common/src/main/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">FlClash</string>
++    <string name="app_name">FlClash Snowlink</string>
+     <string name="service_channel_name">FlClash Service</string>
+ </resources>
+diff --git a/build_config.yaml b/build_config.yaml
+index 4ee3796..75b5ce9 100644
+--- a/build_config.yaml
++++ b/build_config.yaml
+@@ -1,8 +1,8 @@
+ tags: with_gvisor
+ go_ldflags: "-w -s"
+-core_version: v1.19.34
++core_version: v1.19.34-snowlink
+ core_dir: core
+ core_name: FlClashCore
+ output_dir: libclash
+ helper_dir: services/helper
+-helper_name: FlClashHelperService
++helper_name: FlClashSnowlinkHelperService
+diff --git a/core/go.mod b/core/go.mod
+index 1f01d82..20bf89f 100644
+--- a/core/go.mod
++++ b/core/go.mod
+@@ -10,7 +10,7 @@ require (
+ 	github.com/metacubex/http v0.1.8
+ 	github.com/metacubex/mihomo v0.0.0-00010101000000-000000000000
+ 	github.com/metacubex/tls v0.1.9
+-	github.com/miekg/dns v1.1.63
++	github.com/miekg/dns v1.1.73
+ 	go.yaml.in/yaml/v3 v3.0.5
+ 	golang.org/x/sys v0.48.0
+ )
+@@ -21,6 +21,7 @@ require (
+ 	github.com/ajg/form v1.7.1 // indirect
+ 	github.com/akutz/memconn v0.1.0 // indirect
+ 	github.com/andybalholm/brotli v1.1.1 // indirect
++	github.com/apernet/quic-go v0.63.1-0.20261004180939-a10df75c260c // indirect
+ 	github.com/bahlo/generic-list-go v0.2.0 // indirect
+ 	github.com/bodgit/plumbing v1.3.0 // indirect
+ 	github.com/bodgit/windows v1.0.1 // indirect
+@@ -51,7 +52,7 @@ require (
+ 	github.com/josharian/native v1.1.0 // indirect
+ 	github.com/jsimonetti/rtnetlink v1.4.0 // indirect
+ 	github.com/klauspost/compress v1.17.9 // indirect
+-	github.com/klauspost/cpuid/v2 v2.2.6 // indirect
++	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
+ 	github.com/klauspost/reedsolomon v1.12.3 // indirect
+ 	github.com/mdlayher/netlink v1.7.2 // indirect
+ 	github.com/mdlayher/socket v0.5.1 // indirect
+@@ -110,6 +111,7 @@ require (
+ 	github.com/pierrec/lz4/v4 v4.1.27 // indirect
+ 	github.com/pires/go-proxyproto v0.8.0 // indirect
+ 	github.com/rasky/go-lzo v0.0.0-20200203143853-96a758eda86e // indirect
++	github.com/refraction-networking/utls v1.8.2 // indirect
+ 	github.com/safchain/ethtool v0.3.0 // indirect
+ 	github.com/sagernet/netlink v0.0.0-20240612041022-b9a21c07ac6a // indirect
+ 	github.com/samber/lo v1.53.0 // indirect
+@@ -144,6 +146,7 @@ require (
+ 	golang.org/x/time v0.10.0 // indirect
+ 	golang.org/x/tools v0.51.0 // indirect
+ 	google.golang.org/protobuf v1.34.2 // indirect
++	snowlink.local v0.0.0 // indirect
+ )
+ 
+ tool (
+@@ -155,3 +158,5 @@ godebug (
+ 	rsa1024min=0
+ 	x509negativeserial=1
+ )
++
++replace snowlink.local => ../../../..
+diff --git a/core/go.sum b/core/go.sum
+index 00eaa68..ce8326f 100644
+--- a/core/go.sum
++++ b/core/go.sum
+@@ -12,6 +12,8 @@ github.com/akutz/memconn v0.1.0 h1:NawI0TORU4hcOMsMr11g7vwlCdkYeLKXBcxWu2W/P8A=
+ github.com/akutz/memconn v0.1.0/go.mod h1:Jo8rI7m0NieZyLI5e2CDlRdRqRRB4S7Xp77ukDjH+Fw=
+ github.com/andybalholm/brotli v1.1.1 h1:PR2pgnyFznKEugtsUo0xLdDop5SKXd5Qf5ysW+7XdTA=
+ github.com/andybalholm/brotli v1.1.1/go.mod h1:05ib4cKhjx3OQYUY22hTVd34Bc8upXjOLL2rKwwZBoA=
++github.com/apernet/quic-go v0.63.1-0.20261004180939-a10df75c260c h1:cxK8qTA0YCsj68A7zLYDCfPgMTOyt3ePkHh+oXEmYU0=
++github.com/apernet/quic-go v0.63.1-0.20261004180939-a10df75c260c/go.mod h1:J7UZVOMF2M1LiE3iiUZWPuy8YCPAcLJOwVURrfJCvc0=
+ github.com/bahlo/generic-list-go v0.2.0 h1:5sz/EEAK+ls5wF+NeqDpk5+iNdMDXrh3z3nPnH1Wvgk=
+ github.com/bahlo/generic-list-go v0.2.0/go.mod h1:2KvAjgMlE5NNynlg/5iLrrCCZ2+5xWbdbCW3pNTGyYg=
+ github.com/blang/semver v3.5.1+incompatible/go.mod h1:kRBLl5iJ+tD4TcOOxsy/0fnwebNt5EWlYSAyrTnjyyk=
+@@ -19,6 +21,10 @@ github.com/bodgit/plumbing v1.3.0 h1:pf9Itz1JOQgn7vEOE7v7nlEfBykYqvUYioC61TwWCFU
+ github.com/bodgit/plumbing v1.3.0/go.mod h1:JOTb4XiRu5xfnmdnDJo6GmSbSbtSyufrsyZFByMtKEs=
+ github.com/bodgit/windows v1.0.1 h1:tF7K6KOluPYygXa3Z2594zxlkbKPAOvqr97etrGNIz4=
+ github.com/bodgit/windows v1.0.1/go.mod h1:a6JLwrB4KrTR5hBpp8FI9/9W9jJfeQ2h4XDXU74ZCdM=
++github.com/caddyserver/certmagic v0.25.6 h1:vHMtFSLKTa6kuZz6w0SnRMpQ388tSkww8ye355BgAM4=
++github.com/caddyserver/certmagic v0.25.6/go.mod h1:xq6cRNimqW+Tv91XNc5lNHs2XYTsLhQhYiH01H4AySs=
++github.com/caddyserver/zerossl v0.1.6 h1:1yrhTx5DWi43wOJPQ+Y4mVl++EPmSqqT/4REW//lsas=
++github.com/caddyserver/zerossl v0.1.6/go.mod h1:CxA0acn7oEGO6//4rtrRjYgEoa4MFw/XofZnrYwGqG4=
+ github.com/cilium/ebpf v0.12.3 h1:8ht6F9MquybnY97at+VDZb3eQQr8ev79RueWeVaEcG4=
+ github.com/cilium/ebpf v0.12.3/go.mod h1:TctK1ivibvI3znr66ljgi4hqOT8EYQjz1KWBfb1UVgM=
+ github.com/coder/websocket v1.8.12 h1:5bUXkEPPIbewrnkU8LTCLVaxi4N4J8ahufH2vlo4NAo=
+@@ -89,14 +95,18 @@ github.com/jsimonetti/rtnetlink v1.4.0 h1:Z1BF0fRgcETPEa0Kt0MRk3yV5+kF1FWTni6KUF
+ github.com/jsimonetti/rtnetlink v1.4.0/go.mod h1:5W1jDvWdnthFJ7fxYX1GMK07BUpI4oskfOqvPteYS6E=
+ github.com/klauspost/compress v1.17.9 h1:6KIumPrER1LHsvBVuDa0r5xaG0Es51mhhB9BQB2qeMA=
+ github.com/klauspost/compress v1.17.9/go.mod h1:Di0epgTjJY877eYKx5yC51cX2A2Vl2ibi7bDH9ttBbw=
+-github.com/klauspost/cpuid/v2 v2.2.6 h1:ndNyv040zDGIDh8thGkXYjnFtiN02M1PVVF+JE/48xc=
+-github.com/klauspost/cpuid/v2 v2.2.6/go.mod h1:Lcz8mBdAVJIBVzewtcLocK12l3Y+JytZYpaMropDUws=
++github.com/klauspost/cpuid/v2 v2.4.0 h1:S6Hrbc7+ywsr0r+RLapfGBHfyefhCTwEh3A0tV913Dw=
++github.com/klauspost/cpuid/v2 v2.4.0/go.mod h1:19jmZ9mjzoF//ddRSUsv0zfBTJWh3QJh9FNxZTMrGxU=
+ github.com/klauspost/reedsolomon v1.12.3 h1:tzUznbfc3OFwJaTebv/QdhnFf2Xvb7gZ24XaHLBPmdc=
+ github.com/klauspost/reedsolomon v1.12.3/go.mod h1:3K5rXwABAvzGeR01r6pWZieUALXO/Tq7bFKGIb4m4WI=
+ github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
+ github.com/kr/pretty v0.3.1/go.mod h1:hoEshYVHaxMs3cyo3Yncou5ZscifuDolrwPKZanG3xk=
+ github.com/kr/text v0.2.0 h1:5Nx0Ya0ZqY2ygV366QzturHI13Jq95ApcVaJBhpS+AY=
+ github.com/kr/text v0.2.0/go.mod h1:eLer722TekiGuMkidMxC/pM04lWEeraHUUmBw8l2grE=
++github.com/libdns/cloudflare v0.2.2 h1:XWHv+C1dDcApqazlh08Q6pjytYLgR2a+Y3xrXFu0vsI=
++github.com/libdns/cloudflare v0.2.2/go.mod h1:w9uTmRCDlAoafAsTPnn2nJ0XHK/eaUMh86DUk8BWi60=
++github.com/libdns/libdns v1.1.1 h1:wPrHrXILoSHKWJKGd0EiAVmiJbFShguILTg9leS/P/U=
++github.com/libdns/libdns v1.1.1/go.mod h1:4Bj9+5CQiNMVGf87wjX4CY3HQJypUHRuLvlsfsZqLWQ=
+ github.com/mdlayher/netlink v1.7.2 h1:/UtM3ofJap7Vl4QWCPDGXY8d3GIY2UGSDbK+QWmY8/g=
+ github.com/mdlayher/netlink v1.7.2/go.mod h1:xraEF7uJbxLhc5fpHL4cPe221LI2bdttWlU+ZGLfQSw=
+ github.com/mdlayher/socket v0.5.1 h1:VZaqt6RkGkt2OE9l3GcC6nZkqD3xKeQLyfleW/uBcos=
+@@ -199,8 +209,10 @@ github.com/metacubex/yamux v0.0.0-20250918083631-dd5f17c0be49 h1:lhlqpYHopuTLx9x
+ github.com/metacubex/yamux v0.0.0-20250918083631-dd5f17c0be49/go.mod h1:MBeEa9IVBphH7vc3LNtW6ZujVXFizotPo3OEiHQ+TNU=
+ github.com/metacubex/zerotier-go v0.0.0-20260813124750-13fa6f45da5f h1:OS35JZobxU+AUv+9EjH/ULiKwyGciSK98n1CmxitDFo=
+ github.com/metacubex/zerotier-go v0.0.0-20260813124750-13fa6f45da5f/go.mod h1:8LxQupX5KaZ6lIcBMdaJ3u5xx7+OIRyq87uyyFA1Yto=
+-github.com/miekg/dns v1.1.63 h1:8M5aAw6OMZfFXTT7K5V0Eu5YiiL8l7nUAkyN6C9YwaY=
+-github.com/miekg/dns v1.1.63/go.mod h1:6NGHfjhpmr5lt3XPLuyfDJi5AXbNIPM9PY6H6sF1Nfs=
++github.com/mholt/acmez/v3 v3.1.7 h1:XTqpuUcRdRoIBuDoI+M4mCnRnPTPN4rqH3Mb723Rg4U=
++github.com/mholt/acmez/v3 v3.1.7/go.mod h1:Lwv6P/czh/AOq+c99tAzP68/VP92s+8y+hDs4FCgxvo=
++github.com/miekg/dns v1.1.73 h1:uhT8nJxmTrPJYClxVxTCX+CVn6qnzSiybRk72Z6DgrE=
++github.com/miekg/dns v1.1.73/go.mod h1:RW2Obtfd5NZHvOFe3zYG0W8koWOQtAzyHaLo8vASBuQ=
+ github.com/mitchellh/go-ps v1.0.0 h1:i6ampVEEF4wQFF+bkYfwYgY+F/uYJDktmvLPf7qIgjc=
+ github.com/mitchellh/go-ps v1.0.0/go.mod h1:J4lOc8z8yJs6vUwklHw2XEIiT4z4C40KtWVN3nvg8Pg=
+ github.com/mroth/weightedrand/v2 v2.1.0 h1:o1ascnB1CIVzsqlfArQQjeMy1U0NcIbBO5rfd5E/OeU=
+@@ -221,8 +233,12 @@ github.com/pires/go-proxyproto v0.8.0 h1:5unRmEAPbHXHuLjDg01CxJWf91cw3lKHc/0xzKp
+ github.com/pires/go-proxyproto v0.8.0/go.mod h1:iknsfgnH8EkjrMeMyvfKByp9TiBZCKZM0jx2xmKqnVY=
+ github.com/pkg/errors v0.9.1/go.mod h1:bwawxfHBFNV+L2hUp1rHADufV3IMtnDRdf1r5NINEl0=
+ github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
++github.com/quic-go/go-ossfuzz-seeds v0.1.0 h1:APacT+iIaNF6fd8AGEiN3bT/Jtkd2jz4v4TzM7MFjy0=
++github.com/quic-go/go-ossfuzz-seeds v0.1.0/go.mod h1:3IOHRbJIc+L6YKMwfDtJAM9Vj9k0YY4muhuyUYk5tbk=
+ github.com/rasky/go-lzo v0.0.0-20200203143853-96a758eda86e h1:dCWirM5F3wMY+cmRda/B1BiPsFtmzXqV9b0hLWtVBMs=
+ github.com/rasky/go-lzo v0.0.0-20200203143853-96a758eda86e/go.mod h1:9leZcVcItj6m9/CfHY5Em/iBrCz7js8LcRQGTKEEv2M=
++github.com/refraction-networking/utls v1.8.2 h1:j4Q1gJj0xngdeH+Ox/qND11aEfhpgoEvV+S9iJ2IdQo=
++github.com/refraction-networking/utls v1.8.2/go.mod h1:jkSOEkLqn+S/jtpEHPOsVv/4V4EVnelwbMQl4vCWXAM=
+ github.com/rogpeppe/go-internal v1.12.0 h1:exVL4IDcn6na9z1rAb56Vxr+CgyK3nn3O+epU5NdKM8=
+ github.com/rogpeppe/go-internal v1.12.0/go.mod h1:E+RYuTGaKKdloAfM02xzb0FW3Paa99yedzYV+kq4uf4=
+ github.com/safchain/ethtool v0.3.0 h1:gimQJpsI6sc1yIqP/y8GYgiXn/NjgvpM0RNoWLVVmP0=
+@@ -283,12 +299,20 @@ github.com/xyproto/randomstring v1.0.5 h1:YtlWPoRdgMu3NZtP45drfy1GKoojuR7hmRcnhZ
+ github.com/xyproto/randomstring v1.0.5/go.mod h1:rgmS5DeNXLivK7YprL0pY+lTuhNQW3iGxZ18UQApw/E=
+ github.com/yosida95/uritemplate/v3 v3.0.2 h1:Ed3Oyj9yrmi9087+NczuL5BwkIc4wvTb5zIM+UJPGz4=
+ github.com/yosida95/uritemplate/v3 v3.0.2/go.mod h1:ILOh0sOhIJR3+L/8afwt/kE++YT040gmv5BQTMR2HP4=
++github.com/zeebo/blake3 v0.2.4 h1:KYQPkhpRtcqh0ssGYcKLG1JYvddkEA8QwCM/yBqhaZI=
++github.com/zeebo/blake3 v0.2.4/go.mod h1:7eeQ6d2iXWRGF6npfaxl2CU+xy2Fjo2gxeyZGCRUjcE=
+ gitlab.com/go-extension/aes-ccm v0.0.0-20230221065045-e58665ef23c7 h1:UNrDfkQqiEYzdMlNsVvBYOAJWZjdktqFE9tQh5BT2+4=
+ gitlab.com/go-extension/aes-ccm v0.0.0-20230221065045-e58665ef23c7/go.mod h1:E+rxHvJG9H6PUdzq9NRG6csuLN3XUx98BfGOVWNYnXs=
+ gitlab.com/yawning/bsaes.git v0.0.0-20190805113838-0a714cd429ec h1:FpfFs4EhNehiVfzQttTuxanPIT43FtkkCFypIod8LHo=
+ gitlab.com/yawning/bsaes.git v0.0.0-20190805113838-0a714cd429ec/go.mod h1:BZ1RAoRPbCxum9Grlv5aeksu2H8BiKehBYooU2LFiOQ=
+-go.uber.org/mock v0.4.0 h1:VcM4ZOtdbR4f6VXfiOpwpVJDL6lCReaZ6mw31wqh7KU=
+-go.uber.org/mock v0.4.0/go.mod h1:a6FSlNadKUHUa9IP5Vyt1zh4fC7uAwxMutEAscFbkZc=
++go.uber.org/mock v0.5.2 h1:LbtPTcP8A5k9WPXj54PPPbjcI4Y6lhyOZXn+VS7wNko=
++go.uber.org/mock v0.5.2/go.mod h1:wLlUxC2vVTPTaE3UD51E0BGOAElKrILxhVSDYQLld5o=
++go.uber.org/multierr v1.11.0 h1:blXXJkSxSSfBVBlC76pxqeO+LN3aDfLQo+309xJstO0=
++go.uber.org/multierr v1.11.0/go.mod h1:20+QtiLqy0Nd6FdQB9TLXag12DsQkrbs3htMFfDN80Y=
++go.uber.org/zap v1.28.0 h1:IZzaP1Fv73/T/pBMLk4VutPl36uNC+OSUh3JLG3FIjo=
++go.uber.org/zap v1.28.0/go.mod h1:rDLpOi171uODNm/mxFcuYWxDsqWSAVkFdX4XojSKg/Q=
++go.uber.org/zap/exp v0.3.0 h1:6JYzdifzYkGmTdRR59oYH+Ng7k49H9qVpWwNSsGJj3U=
++go.uber.org/zap/exp v0.3.0/go.mod h1:5I384qq7XGxYyByIhHm6jg5CHkGY0nsTfbDLgDDlgJQ=
+ go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
+ go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
+ go4.org/mem v0.0.0-20240501181205-ae6ca9944745 h1:Tl++JLUCe4sxGu8cTpDzRLd3tN7US4hOxG5YpKCzkek=
+@@ -321,7 +345,6 @@ golang.org/x/sys v0.0.0-20190804053845-51ab0e2deafa/go.mod h1:h1NjWce9XRLGQEsW7w
+ golang.org/x/sys v0.0.0-20200217220822-9197077df867/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
+ golang.org/x/sys v0.0.0-20220622161953-175b2fd9d664/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+ golang.org/x/sys v0.1.0/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+-golang.org/x/sys v0.5.0/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+ golang.org/x/sys v0.6.0/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+ golang.org/x/sys v0.48.0 h1:bbX/i/6MgT9BVLM9RT1thmxL04yeTAhbEz4SyadbXoo=
+ golang.org/x/sys v0.48.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
+diff --git a/core/share_link.go b/core/share_link.go
+index 64a9400..6052b57 100644
+--- a/core/share_link.go
++++ b/core/share_link.go
+@@ -99,6 +99,9 @@ func shareURL(scheme string, user *url.Userinfo, host string, query url.Values,
+ }
+ 
+ func encodeShareLink(f proxyFields) string {
++	if f.str("type") == "snowlink" {
++		return encodeSnowlink(f)
++	}
+ 	if f.str("server") == "" {
+ 		return ""
+ 	}
+@@ -479,3 +482,19 @@ func encodeMieru(f proxyFields) string {
+ 	user := url.UserPassword(f.str("username"), f.str("password"))
+ 	return shareURL("mierus", user, host, query, f.str("name"))
+ }
++
++// Only a mapping that came from a link, and carries it whole, can go back to one:
++// the explicit fields override the link, so a mapping that sets them has no single form.
++func encodeSnowlink(f proxyFields) string {
++	link, err := url.Parse(f.str("uri"))
++	if err != nil || link.Scheme != "snowlink" || link.User == nil {
++		return ""
++	}
++	for _, key := range []string{"server", "port", "ports", "udp-ports", "key", "sni", "pin"} {
++		if f.str(key) != "" {
++			return ""
++		}
++	}
++	link.Fragment = f.str("name")
++	return link.String()
++}
+diff --git a/core/share_link_snowlink_test.go b/core/share_link_snowlink_test.go
+new file mode 100644
+index 0000000..bee65ab
+--- /dev/null
++++ b/core/share_link_snowlink_test.go
+@@ -0,0 +1,32 @@
++package core
++
++import (
++	"encoding/base64"
++	"testing"
++)
++
++func TestSnowlinkShareLinkRoundTrip(t *testing.T) {
++	key := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
++	link := "snowlink://" + key + "@203.0.113.7:443?ports=443,8443&sni=www.example.com#home%20vps"
++
++	decoded := handleDecodeShareLinks(LinesParams{Lines: []string{link}})
++	if len(decoded) != 1 || len(decoded[0]) != 1 {
++		t.Fatalf("decoded %v", decoded)
++	}
++	proxy := decoded[0][0]
++	if proxy["type"] != "snowlink" || proxy["name"] != "home vps" {
++		t.Fatalf("proxy %v", proxy)
++	}
++
++	proxy["name"] = "renamed"
++	encoded := handleEncodeShareLinks(ProxiesParams{Proxies: []map[string]any{proxy}})
++	want := "snowlink://" + key + "@203.0.113.7:443?ports=443,8443&sni=www.example.com#renamed"
++	if encoded[0] != want {
++		t.Fatalf("encoded %q, want %q", encoded[0], want)
++	}
++
++	proxy["server"] = "198.51.100.1"
++	if got := handleEncodeShareLinks(ProxiesParams{Proxies: []map[string]any{proxy}})[0]; got != "" {
++		t.Fatalf("explicit fields still encoded to %q", got)
++	}
++}
+diff --git a/lib/common/constant.dart b/lib/common/constant.dart
+index 8af0699..2873fb5 100644
+--- a/lib/common/constant.dart
++++ b/lib/common/constant.dart
+@@ -9,20 +9,20 @@ import 'package:fl_clash/enum/enum.dart';
+ import 'package:fl_clash/models/models.dart';
+ import 'package:flutter/widgets.dart';
+ 
+-const appName = 'FlClash';
+-const appHelperService = 'FlClashHelperService';
++const appName = 'FlClash Snowlink';
++const appHelperService = 'FlClashSnowlinkHelperService';
+ const coreManifestName = 'manifest.json';
+ const browserUa =
+     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+ const packageName = 'com.follow.clash';
+ final unixSocketPath = '/tmp/FlClashSocket_${Random().nextInt(10000)}.sock';
+ final windowsPipeName = '\\\\.\\pipe\\FlClashCore_${_randomPipeId()}';
+-const helperPort = 47890;
++const helperPort = 47891;
+ const helperPortKey =
+     'SYSTEM\\CurrentControlSet\\Services\\$appHelperService\\Runtime';
+ const helperPortValue = 'Port';
+-const helperSocketPath = '/run/flclash/helper.sock';
+-const helperUnitPath = '/etc/systemd/system/flclash-helper.service';
++const helperSocketPath = '/run/flclash-snowlink/helper.sock';
++const helperUnitPath = '/etc/systemd/system/flclash-snowlink-helper.service';
+ const helperProtocolVersionHeader = 'x-flclash-helper-protocol';
+ final helperProtocolVersion = Platform.isWindows ? '8' : '6';
+ const maxTextScale = 1.4;
+@@ -159,6 +159,7 @@ const shareLinkSchemes = {
+   'socks5h',
+   'anytls',
+   'mierus',
++  'snowlink',
+ };
+ 
+ const stringListEquality = ListEquality<String>();
+diff --git a/lib/common/protocol.dart b/lib/common/protocol.dart
+index b79ff64..4b634da 100644
+--- a/lib/common/protocol.dart
++++ b/lib/common/protocol.dart
+@@ -7,6 +7,10 @@ import 'print.dart';
+ 
+ const protocolSchemes = ['clash', 'clashmeta', 'flclash'];
+ 
++/// The schemes this build claims on the desktop: clash:// stays with the
++/// Clash client installed next to it.
++const desktopProtocolSchemes = ['flclash'];
++
+ /// A user-level desktop entry that claims the schemes for the running binary,
+ /// so an AppImage or a development build is reachable without a packaged
+ /// .desktop file. Rewritten on every launch, like the Windows registry keys.
+diff --git a/lib/common/request.dart b/lib/common/request.dart
+index 4ebe6ed..c66f839 100644
+--- a/lib/common/request.dart
++++ b/lib/common/request.dart
+@@ -109,13 +109,10 @@ class Request {
+     }
+   }
+ 
+-  /// Null when this build is current; throws when GitHub cannot be asked.
+-  Future<Map<String, dynamic>?> checkForUpdate(UpdateChannel channel) async {
+-    final release = await newestRelease(channel);
+-    final remote = ReleaseVersion.tryParse(release['tag_name'] as String);
+-    final installed = installedReleaseVersion(globalState.packageInfo.version);
+-    return remote != null && remote > installed ? release : null;
+-  }
++  /// Always null in the snowlink build: an upstream release has no snowlink
++  /// outbound, so offering it would replace the Core every snowlink node needs.
++  Future<Map<String, dynamic>?> checkForUpdate(UpdateChannel channel) async =>
++      null;
+ 
+   Future<Map<String, dynamic>> newestRelease(UpdateChannel channel) {
+     return switch (channel) {
+diff --git a/lib/common/window.dart b/lib/common/window.dart
+index b7d1e9a..c558356 100755
+--- a/lib/common/window.dart
++++ b/lib/common/window.dart
+@@ -37,10 +37,10 @@ class Window implements WindowPort {
+   Future<void> init(int version, WindowProps props) async {
+     if (!safeModeBuild) {
+       if (system.isWindows) {
+-        unawaited(protocol.registerWindows(protocolSchemes));
++        unawaited(protocol.registerWindows(desktopProtocolSchemes));
+       }
+       if (system.isLinux) {
+-        unawaited(protocol.registerLinux(protocolSchemes));
++        unawaited(protocol.registerLinux(desktopProtocolSchemes));
+       }
+     }
+     await desktopWindow.ensureInitialized();
+diff --git a/lib/features/editor/clash_schema.dart b/lib/features/editor/clash_schema.dart
+index cbb127f..764d056 100644
+--- a/lib/features/editor/clash_schema.dart
++++ b/lib/features/editor/clash_schema.dart
+@@ -352,6 +352,7 @@ const _proxyTypes = [
+   'dns',
+   'reject',
+   'rematch',
++  'snowlink',
+ ];
+ 
+ const _proxyCommon = {'name': _str, 'type': YamlSchema.scalar(_proxyTypes)};
+@@ -667,6 +668,29 @@ const _tlsLayerOpts = {
+ };
+ 
+ const _proxyVariants = <String, Map<String, YamlSchema>>{
++  'snowlink': {
++    ..._server,
++    'udp': _bool,
++    ..._dial,
++    'uri': _str,
++    'key': _str,
++    'ports': _str,
++    'udp-ports': _str,
++    'hop-interval': _str,
++    'hop': _str,
++    'alt-servers': _strList,
++    'sni': _str,
++    'quic-sni': _str,
++    'pin': _str,
++    'client-fingerprint': _clientFingerprint,
++    'udp-mode': YamlSchema.scalar(['auto', 'off', 'tcp', 'force', 'udp']),
++    'up': _str,
++    'down': _str,
++    'hedge': _bool,
++    'split': _bool,
++    'no-padding': _bool,
++    'warmup-bytes': _str,
++  },
+   'ss': {
+     ..._server,
+     'udp': _bool,
+diff --git a/linux/CMakeLists.txt b/linux/CMakeLists.txt
+index ce3347e..c3a020c 100644
+--- a/linux/CMakeLists.txt
++++ b/linux/CMakeLists.txt
+@@ -7,7 +7,7 @@ project(runner LANGUAGES CXX)
+ set(BINARY_NAME "FlClash")
+ # The unique GTK application identifier for this application. See:
+ # https://wiki.gnome.org/HowDoI/ChooseApplicationID
+-set(APPLICATION_ID "com.follow.clash")
++set(APPLICATION_ID "io.github.snowlink.flclash")
+ 
+ # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
+ # versions of CMake.
+@@ -111,7 +111,7 @@ endforeach(bundled_library)
+ set(CORE_ARTIFACTS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../libclash/linux")
+ install(PROGRAMS
+   "${CORE_ARTIFACTS_DIR}/FlClashCore"
+-  "${CORE_ARTIFACTS_DIR}/FlClashHelperService"
++  "${CORE_ARTIFACTS_DIR}/FlClashSnowlinkHelperService"
+   DESTINATION "${CMAKE_INSTALL_PREFIX}"
+   COMPONENT Runtime)
+ install(FILES "${CORE_ARTIFACTS_DIR}/manifest.json"
+diff --git a/linux/packaging/deb/make_config.yaml b/linux/packaging/deb/make_config.yaml
+index 3453e18..0c73175 100644
+--- a/linux/packaging/deb/make_config.yaml
++++ b/linux/packaging/deb/make_config.yaml
+@@ -17,8 +17,8 @@ dependencies:
+ # its teardown belongs here; the binary is already gone when postrm runs.
+ postuninstall_scripts:
+   - 'case "${1:-}" in remove|purge) ;; *) exit 0 ;; esac'
+-  - 'systemctl disable --now flclash-helper.service >/dev/null 2>&1 || true'
+-  - 'rm -f /etc/systemd/system/flclash-helper.service'
++  - 'systemctl disable --now flclash-snowlink-helper.service >/dev/null 2>&1 || true'
++  - 'rm -f /etc/systemd/system/flclash-snowlink-helper.service'
+   - 'systemctl daemon-reload >/dev/null 2>&1 || true'
+ 
+ supported_mime_type:
+diff --git a/linux/packaging/rpm/make_config.yaml b/linux/packaging/rpm/make_config.yaml
+index 5a4f1e9..76c96c8 100644
+--- a/linux/packaging/rpm/make_config.yaml
++++ b/linux/packaging/rpm/make_config.yaml
+@@ -26,8 +26,8 @@ postinstall_scripts:
+ # its teardown belongs here; the binary is already gone when %postun runs.
+ postuninstall_scripts:
+   - '[ "$1" = 0 ] || exit 0'
+-  - 'systemctl disable --now flclash-helper.service >/dev/null 2>&1 || true'
+-  - 'rm -f /etc/systemd/system/flclash-helper.service'
++  - 'systemctl disable --now flclash-snowlink-helper.service >/dev/null 2>&1 || true'
++  - 'rm -f /etc/systemd/system/flclash-snowlink-helper.service'
+   - 'systemctl daemon-reload >/dev/null 2>&1 || true'
+ 
+ supported_mime_type:
+diff --git a/macos/Runner/Configs/AppInfo.xcconfig b/macos/Runner/Configs/AppInfo.xcconfig
+index 776ce24..87b9bbf 100755
+--- a/macos/Runner/Configs/AppInfo.xcconfig
++++ b/macos/Runner/Configs/AppInfo.xcconfig
+@@ -8,7 +8,7 @@
+ PRODUCT_NAME = FlClash
+ 
+ // The application's bundle identifier
+-PRODUCT_BUNDLE_IDENTIFIER = com.follow.clash
++PRODUCT_BUNDLE_IDENTIFIER = io.github.snowlink.flclash
+ 
+ // The copyright displayed in application information
+ PRODUCT_COPYRIGHT = Copyright © 2023 com.follow. All rights reserved.
+diff --git a/services/helper/src/service/hub.rs b/services/helper/src/service/hub.rs
+index 5962d33..5eb6298 100644
+--- a/services/helper/src/service/hub.rs
++++ b/services/helper/src/service/hub.rs
+@@ -41,7 +41,7 @@ use windows_sys::Win32::System::JobObjects::{
+     all(feature = "windows-service", target_os = "windows"),
+     target_os = "linux"
+ )))]
+-const LISTEN_PORT: u16 = 47890;
++const LISTEN_PORT: u16 = 47891;
+ #[cfg(not(target_os = "linux"))]
+ const CORE_PIPE_PREFIX: &str = r"\\.\pipe\FlClashCore_";
+ #[cfg(target_os = "linux")]
+@@ -771,7 +771,7 @@ pub(super) fn routes() -> impl Filter<Extract = (impl Reply,), Error = Infallibl
+             let local_host = host.is_none_or(|host| {
+                 host.parse::<warp::http::uri::Authority>()
+                     .is_ok_and(|authority| {
+-                        ["127.0.0.1", "localhost", "FlClashHelperService"]
++                        ["127.0.0.1", "localhost", "FlClashSnowlinkHelperService"]
+                             .iter()
+                             .any(|host| authority.host().eq_ignore_ascii_case(host))
+                     })
+@@ -944,7 +944,7 @@ mod tests {
+ 
+     #[tokio::test]
+     async fn ping_returns_running_helper_path_for_verified_core() {
+-        let response = ping_response(Ok(PathBuf::from("FlClashHelperService.exe")));
++        let response = ping_response(Ok(PathBuf::from("FlClashSnowlinkHelperService.exe")));
+ 
+         assert_eq!(response.status(), StatusCode::OK);
+         assert_eq!(
+@@ -955,7 +955,7 @@ mod tests {
+             warp::hyper::body::to_bytes(response.into_body())
+                 .await
+                 .unwrap(),
+-            "FlClashHelperService.exe"
++            "FlClashSnowlinkHelperService.exe"
+         );
+     }
+ 
+@@ -1425,7 +1425,7 @@ mod tests {
+             for (header, value) in [
+                 ("origin", "https://attacker.test"),
+                 ("origin", "null"),
+-                ("host", "attacker.test:47890"),
++                ("host", "attacker.test:47891"),
+             ] {
+                 let response = warp::test::request()
+                     .method(method)
+@@ -1440,7 +1440,7 @@ mod tests {
+                     .is_none());
+             }
+         }
+-        for host in ["127.0.0.1:47890", "localhost:47890", "FlClashHelperService"] {
++        for host in ["127.0.0.1:47891", "localhost:47891", "FlClashSnowlinkHelperService"] {
+             let response = warp::test::request()
+                 .path("/logs")
+                 .header("host", host)
+diff --git a/services/helper/src/service/linux.rs b/services/helper/src/service/linux.rs
+index b43f8f8..6af87e6 100644
+--- a/services/helper/src/service/linux.rs
++++ b/services/helper/src/service/linux.rs
+@@ -19,10 +19,10 @@ use tokio::signal::unix::{signal, SignalKind};
+ use tokio::time::Sleep;
+ use tokio_stream::Stream;
+ 
+-const SERVICE_NAME: &str = "flclash-helper";
+-const UNIT_PATH: &str = "/etc/systemd/system/flclash-helper.service";
+-const RUNTIME_DIR_NAME: &str = "flclash";
+-const SOCKET_PATH: &str = "/run/flclash/helper.sock";
++const SERVICE_NAME: &str = "flclash-snowlink-helper";
++const UNIT_PATH: &str = "/etc/systemd/system/flclash-snowlink-helper.service";
++const RUNTIME_DIR_NAME: &str = "flclash-snowlink";
++const SOCKET_PATH: &str = "/run/flclash-snowlink/helper.sock";
+ const OWNER_UID_ENV: &str = "FLCLASH_HELPER_OWNER_UID";
+ const OWNER_GID_ENV: &str = "FLCLASH_HELPER_OWNER_GID";
+ const SOCKET_MODE: u32 = 0o660;
+@@ -211,7 +211,7 @@ fn ensure_unit_is_free_for(owner: Owner) -> Result<()> {
+     match installed_owner_uid(&existing) {
+         Some(uid) if uid != owner.uid => bail!(
+             "the Helper is already installed for UID {uid}; \
+-             run `FlClashHelperService uninstall` as that user first"
++             run `FlClashSnowlinkHelperService uninstall` as that user first"
+         ),
+         _ => Ok(()),
+     }
+@@ -382,14 +382,14 @@ mod tests {
+     #[test]
+     fn unit_names_the_owner_and_the_helper_it_starts() {
+         let unit = unit_contents(
+-            Path::new("/opt/FlClash/FlClashHelperService"),
++            Path::new("/opt/FlClash-Snowlink/FlClashSnowlinkHelperService"),
+             Owner {
+                 uid: 1000,
+                 gid: 1001,
+             },
+         );
+ 
+-        assert!(unit.contains("ExecStart=\"/opt/FlClash/FlClashHelperService\"\n"));
++        assert!(unit.contains("ExecStart=\"/opt/FlClash-Snowlink/FlClashSnowlinkHelperService\"\n"));
+         assert!(unit.contains("Group=1001\n"));
+         assert!(unit.contains("Environment=FLCLASH_HELPER_OWNER_UID=1000\n"));
+         assert!(unit.contains("Environment=FLCLASH_HELPER_OWNER_GID=1001\n"));
+@@ -410,7 +410,7 @@ mod tests {
+     #[test]
+     fn reads_the_owner_back_out_of_an_installed_unit() {
+         let unit = unit_contents(
+-            Path::new("/opt/FlClash/FlClashHelperService"),
++            Path::new("/opt/FlClash-Snowlink/FlClashSnowlinkHelperService"),
+             Owner {
+                 uid: 1000,
+                 gid: 1001,
+diff --git a/services/helper/src/service/owner.rs b/services/helper/src/service/owner.rs
+index 879a761..ae2e017 100644
+--- a/services/helper/src/service/owner.rs
++++ b/services/helper/src/service/owner.rs
+@@ -186,7 +186,7 @@ mod tests {
+ 
+     #[test]
+     fn finds_the_process_on_the_client_end_of_the_connection() {
+-        let server = address(47890);
++        let server = address(47891);
+         let client = address(50123);
+         let connections = [
+             TcpConnection {
+@@ -211,7 +211,7 @@ mod tests {
+ 
+     #[test]
+     fn finds_nobody_when_the_connection_is_gone_or_unowned() {
+-        let server = address(47890);
++        let server = address(47891);
+         let client = address(50123);
+         let helper_end_only = [TcpConnection {
+             local: server,
+diff --git a/services/helper/src/service/peer.rs b/services/helper/src/service/peer.rs
+index 1dc789c..fdf5730 100644
+--- a/services/helper/src/service/peer.rs
++++ b/services/helper/src/service/peer.rs
+@@ -34,7 +34,7 @@ use windows_sys::Win32::System::Threading::{
+ const AF_INET: u32 = 2;
+ /// Hyper-V and WinNAT reserve ranges that can cover any fixed port; only admins
+ /// write this volatile key under the service's own, and a reboot clears it.
+-const PORT_KEY: &str = r"SYSTEM\CurrentControlSet\Services\FlClashHelperService\Runtime";
++const PORT_KEY: &str = r"SYSTEM\CurrentControlSet\Services\FlClashSnowlinkHelperService\Runtime";
+ const PORT_VALUE: &str = "Port";
+ const TABLE_ATTEMPTS: usize = 5;
+ const ACCEPT_RETRY_DELAY: Duration = Duration::from_secs(1);
+diff --git a/services/helper/src/service/windows.rs b/services/helper/src/service/windows.rs
+index 9177ac5..acf816d 100644
+--- a/services/helper/src/service/windows.rs
++++ b/services/helper/src/service/windows.rs
+@@ -23,7 +23,7 @@ use windows_service::{
+     service_manager::{ServiceManager, ServiceManagerAccess},
+ };
+ 
+-const SERVICE_NAME: &str = "FlClashHelperService";
++const SERVICE_NAME: &str = "FlClashSnowlinkHelperService";
+ const SERVICE_TYPE: ServiceType = ServiceType::OWN_PROCESS;
+ const SERVICE_OPERATION_TIMEOUT: Duration = Duration::from_secs(10);
+ const SERVICE_POLL_INTERVAL: Duration = Duration::from_millis(100);
+diff --git a/test/tool/packaging_config_test.dart b/test/tool/packaging_config_test.dart
+index f6ad8ef..ca6f8c3 100644
+--- a/test/tool/packaging_config_test.dart
++++ b/test/tool/packaging_config_test.dart
+@@ -20,7 +20,7 @@ void main() {
+         expect(scripts.first, contains('exit 0'));
+         expect(
+           scripts,
+-          contains('rm -f /etc/systemd/system/flclash-helper.service'),
++          contains('rm -f /etc/systemd/system/flclash-snowlink-helper.service'),
+         );
+         expect(
+           scripts.any((script) => script.contains('systemctl daemon-reload')),
+diff --git a/windows/CMakeLists.txt b/windows/CMakeLists.txt
+index 7a63291..a484459 100644
+--- a/windows/CMakeLists.txt
++++ b/windows/CMakeLists.txt
+@@ -106,8 +106,8 @@ set(CORE_ARTIFACTS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../libclash/windows")
+ # opaque MSB3073; only a Debug install with a changed Helper stops it, matched
+ # by path so a Helper registered from an installed release is left alone.
+ install(CODE "
+-  set(helper_src \"${CORE_ARTIFACTS_DIR}/FlClashHelperService.exe\")
+-  set(helper_dst \"${INSTALL_BUNDLE_LIB_DIR}/FlClashHelperService.exe\")
++  set(helper_src \"${CORE_ARTIFACTS_DIR}/FlClashSnowlinkHelperService.exe\")
++  set(helper_dst \"${INSTALL_BUNDLE_LIB_DIR}/FlClashSnowlinkHelperService.exe\")
+   if(\"\${CMAKE_INSTALL_CONFIG_NAME}\" STREQUAL \"Debug\" AND EXISTS \"\${helper_dst}\")
+     file(SHA256 \"\${helper_src}\" helper_src_hash)
+     file(SHA256 \"\${helper_dst}\" helper_dst_hash)
+@@ -115,14 +115,14 @@ install(CODE "
+       message(STATUS \"Stopping the Helper running from \${helper_dst} before installing the Debug build\")
+       file(TO_NATIVE_PATH \"\${helper_dst}\" helper_dst_native)
+       execute_process(COMMAND powershell -NoProfile -NonInteractive -Command
+-        \"Get-Process -Name FlClashHelperService -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '\${helper_dst_native}' } | Stop-Process -Force\"
++        \"Get-Process -Name FlClashSnowlinkHelperService -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '\${helper_dst_native}' } | Stop-Process -Force\"
+         OUTPUT_QUIET ERROR_QUIET)
+     endif()
+   endif()
+ " COMPONENT Runtime)
+ install(FILES
+   "${CORE_ARTIFACTS_DIR}/FlClashCore.exe"
+-  "${CORE_ARTIFACTS_DIR}/FlClashHelperService.exe"
++  "${CORE_ARTIFACTS_DIR}/FlClashSnowlinkHelperService.exe"
+   "${CORE_ARTIFACTS_DIR}/manifest.json"
+   DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+   COMPONENT Runtime)
+diff --git a/windows/packaging/exe/inno_setup.iss b/windows/packaging/exe/inno_setup.iss
+index 22882b1..4d46b9c 100644
+--- a/windows/packaging/exe/inno_setup.iss
++++ b/windows/packaging/exe/inno_setup.iss
+@@ -65,7 +65,7 @@ begin
+   AppDir := AddBackslash(ExpandConstant('{app}'));
+   StringChangeEx(AppDir, '''', '''''', True);
+   Exec('powershell.exe',
+-    '-NoProfile -NonInteractive -Command "Get-Process -Name FlClash,FlClashCore,FlClashHelperService -ErrorAction SilentlyContinue | ' +
++    '-NoProfile -NonInteractive -Command "Get-Process -Name FlClash,FlClashCore,FlClashSnowlinkHelperService -ErrorAction SilentlyContinue | ' +
+     'Where-Object { $_.Path -and $_.Path.StartsWith(''' + AppDir + ''', [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force"',
+     '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+ end;
+@@ -75,7 +75,7 @@ var
+   HelperPath: String;
+   ResultCode: Integer;
+ begin
+-  HelperPath := ExpandConstant('{app}\\FlClashHelperService.exe');
++  HelperPath := ExpandConstant('{app}\\FlClashSnowlinkHelperService.exe');
+   if FileExists(HelperPath) then
+   begin
+     Exec(HelperPath, 'uninstall', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+@@ -151,10 +151,10 @@ end;
+ // windows/runner/Runner.rc.
+ procedure RemoveUserData;
+ begin
+-  DelTree(ExpandConstant('{userappdata}\com.follow\clash'), True, True, True);
+-  DelTree(ExpandConstant('{localappdata}\com.follow\clash'), True, True, True);
+-  RemoveDir(ExpandConstant('{userappdata}\com.follow'));
+-  RemoveDir(ExpandConstant('{localappdata}\com.follow'));
++  DelTree(ExpandConstant('{userappdata}\io.github.snowlink\FlClash Snowlink'), True, True, True);
++  DelTree(ExpandConstant('{localappdata}\io.github.snowlink\FlClash Snowlink'), True, True, True);
++  RemoveDir(ExpandConstant('{userappdata}\io.github.snowlink'));
++  RemoveDir(ExpandConstant('{localappdata}\io.github.snowlink'));
+ end;
+ 
+ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+diff --git a/windows/packaging/exe/make_config.yaml b/windows/packaging/exe/make_config.yaml
+index c8f21b7..12188b8 100644
+--- a/windows/packaging/exe/make_config.yaml
++++ b/windows/packaging/exe/make_config.yaml
+@@ -1,8 +1,8 @@
+ script_template: inno_setup.iss
+-app_id: 728B3532-C74B-4870-9068-BE70FE12A3E6
+-app_name: FlClash
++app_id: 5C1E7F0B-6A2D-4E8B-9F3A-0D5B7C2E91A4
++app_name: FlClash Snowlink
+ publisher: chen08209
+ publisher_url: https://github.com/chen08209/FlClash
+-display_name: FlClash
++display_name: FlClash Snowlink
+ executable_name: FlClash.exe
+ setup_icon_file: windows\runner\resources\app_icon.ico
+diff --git a/windows/runner/Runner.rc b/windows/runner/Runner.rc
+index 9098eb9..cbe181a 100644
+--- a/windows/runner/Runner.rc
++++ b/windows/runner/Runner.rc
+@@ -89,13 +89,13 @@ BEGIN
+     BEGIN
+         BLOCK "040904e4"
+         BEGIN
+-            VALUE "CompanyName", "com.follow" "\0"
+-            VALUE "FileDescription", "FlClash" "\0"
++            VALUE "CompanyName", "io.github.snowlink" "\0"
++            VALUE "FileDescription", "FlClash Snowlink" "\0"
+             VALUE "FileVersion", VERSION_AS_STRING "\0"
+             VALUE "InternalName", "clash" "\0"
+             VALUE "LegalCopyright", "Copyright (C) 2025 com.follow. All rights reserved." "\0"
+             VALUE "OriginalFilename", "FlClash.exe" "\0"
+-            VALUE "ProductName", "clash" "\0"
++            VALUE "ProductName", "FlClash Snowlink" "\0"
+             VALUE "ProductVersion", VERSION_AS_STRING "\0"
+         END
+     END
+-- 
+2.55.0.windows.3
+

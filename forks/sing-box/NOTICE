@@ -1,0 +1,16 @@
+Upstream Project: SagerNet/sing-box (https://github.com/SagerNet/sing-box)
+License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+         with additional terms (name restriction)
+
+The patches in this directory add the `snowlink` outbound to sing-box.
+In accordance with upstream's license and additional terms:
+1. Upstream prohibits derivative works from using the name "sing-box".
+   Therefore, our derivative binary is named `snowbox`.
+2. These patches and any compiled `snowbox` binary derived from them are
+   licensed under GPL-3.0-or-later.
+3. If you distribute compiled binaries, you must provide access to the
+   corresponding complete source code (upstream pinned commit in ../PINS.txt,
+   these patches, and the linked snowlink core).
+
+Full GPL-3.0 text: https://www.gnu.org/licenses/gpl-3.0.txt
+Upstream license & additional terms: https://github.com/SagerNet/sing-box/blob/main/LICENSE

@@ -1,0 +1,14 @@
+# Enforce LF line endings for shell scripts across platforms
+*.sh text eol=lf
+
+# Exclude build artifacts, local/private docs, and release staging from git archive / public export
+dist/ export-ignore
+release/ export-ignore
+REALLINK*.md export-ignore
+docs/SANITIZE-REPORT.md export-ignore
+forks/*/src/ export-ignore
+forks/dist/ export-ignore
+tools/export-public.sh export-ignore
+*.pem export-ignore
+*.key export-ignore
+server.local.json export-ignore

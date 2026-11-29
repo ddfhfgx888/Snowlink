@@ -1,0 +1,259 @@
+From 3b03dc08c80caab04c0a92765d91b4a163aab1cc Mon Sep 17 00:00:00 2001
+From: snowlink <snowlink@localhost>
+Date: Sat, 14 Nov 2026 06:09:16 +0000
+Subject: [PATCH] Add snowlink:// URI parser and proxy type
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../profile/groups-editor-viewer.tsx          |  1 +
+ src/types/global.d.ts                         | 25 +++++
+ src/utils/uri-parser/index.ts                 |  2 +
+ src/utils/uri-parser/snowlink.test.ts         | 52 ++++++++++
+ src/utils/uri-parser/snowlink.ts              | 94 +++++++++++++++++++
+ 5 files changed, 174 insertions(+)
+ create mode 100644 src/utils/uri-parser/snowlink.test.ts
+ create mode 100644 src/utils/uri-parser/snowlink.ts
+
+diff --git a/src/components/profile/groups-editor-viewer.tsx b/src/components/profile/groups-editor-viewer.tsx
+index ddacd797..2a1e6f5c 100644
+--- a/src/components/profile/groups-editor-viewer.tsx
++++ b/src/components/profile/groups-editor-viewer.tsx
+@@ -908,6 +908,7 @@ export const GroupsEditorViewer = (props: Props) => {
+                           'Mieru',
+                           'Masque',
+                           'AnyTLS',
++                          'Snowlink',
+                           'Sudoku',
+                           'Relay',
+                           'Selector',
+diff --git a/src/types/global.d.ts b/src/types/global.d.ts
+index c34125bc..7b733749 100644
+--- a/src/types/global.d.ts
++++ b/src/types/global.d.ts
+@@ -717,6 +717,29 @@ interface IProxySnellConfig extends IProxyBaseConfig {
+   udp?: boolean
+   version?: number
+ }
++// snowlink
++interface IProxySnowlinkConfig extends IProxyBaseConfig {
++  name: string
++  type: 'snowlink'
++  server?: string
++  port?: number
++  ports?: string
++  'udp-ports'?: string
++  'hop-interval'?: string
++  'alt-servers'?: string[]
++  key?: string
++  uri?: string
++  sni?: string
++  'quic-sni'?: string
++  'client-fingerprint'?: ClientFingerprint
++  'udp-mode'?: 'auto' | 'off' | 'force'
++  pin?: string
++  hedge?: boolean
++  split?: boolean
++  up?: number
++  down?: number
++  udp?: boolean
++}
+ interface IProxyConfig
+   extends IProxyBaseConfig,
+     IProxyDirectConfig,
+@@ -726,6 +749,7 @@ interface IProxyConfig
+     IProxySshConfig,
+     IProxyTrojanConfig,
+     IProxyAnyTLSConfig,
++    IProxySnowlinkConfig,
+     IProxyTuicConfig,
+     IProxyMieruConfig,
+     IProxyMasqueConfig,
+@@ -748,6 +772,7 @@ interface IProxyConfig
+     | 'http'
+     | 'trojan'
+     | 'anytls'
++    | 'snowlink'
+     | 'hysteria'
+     | 'hysteria2'
+     | 'tuic'
+diff --git a/src/utils/uri-parser/index.ts b/src/utils/uri-parser/index.ts
+index 5756bd71..f02aa4b9 100644
+--- a/src/utils/uri-parser/index.ts
++++ b/src/utils/uri-parser/index.ts
+@@ -3,6 +3,7 @@ import { normalizeUriAndGetScheme } from './helpers'
+ import { URI_HTTP } from './http'
+ import { URI_Hysteria } from './hysteria'
+ import { URI_Hysteria2 } from './hysteria2'
++import { URI_Snowlink } from './snowlink'
+ import { URI_SOCKS } from './socks'
+ import { URI_SS } from './ss'
+ import { URI_SSR } from './ssr'
+@@ -21,6 +22,7 @@ const URI_PARSERS: Record<string, UriParser> = {
+   vless: URI_VLESS,
+   trojan: URI_Trojan,
+   anytls: URI_AnyTLS,
++  snowlink: URI_Snowlink,
+   hysteria2: URI_Hysteria2,
+   hy2: URI_Hysteria2,
+   hysteria: URI_Hysteria,
+diff --git a/src/utils/uri-parser/snowlink.test.ts b/src/utils/uri-parser/snowlink.test.ts
+new file mode 100644
+index 00000000..c0c05d57
+--- /dev/null
++++ b/src/utils/uri-parser/snowlink.test.ts
+@@ -0,0 +1,52 @@
++import { describe, expect, it } from 'vitest'
++
++import parseUri from './index'
++
++const KEY = 'q3V0000000000000000000000000000000000000000'
++
++describe('snowlink uri', () => {
++  it('parses a full share link', () => {
++    const p = parseUri(
++      `snowlink://${KEY}@203.0.113.7:443?ports=443,8443,2053&udp=443,20000-20100&hop=20s&alt=[2001:db8::7]&sni=www.example.com&qsni=q.example.com&fp=chrome&udpmode=udp&pin=abcPIN&hedge=1&split=1&up=30&down=200#home%20vps`,
++    )
++    expect(p).toMatchObject({
++      type: 'snowlink',
++      name: 'home vps',
++      server: '203.0.113.7',
++      port: 443,
++      key: KEY,
++      ports: '443,8443,2053',
++      'udp-ports': '443,20000-20100',
++      'hop-interval': '20s',
++      'alt-servers': ['2001:db8::7'],
++      sni: 'www.example.com',
++      'quic-sni': 'q.example.com',
++      'client-fingerprint': 'chrome',
++      'udp-mode': 'force',
++      pin: 'abcPIN',
++      hedge: true,
++      split: true,
++      up: 30,
++      down: 200,
++      udp: true,
++    })
++  })
++
++  it('normalizes tcp udpmode alias to off', () => {
++    const p = parseUri(`snowlink://${KEY}@203.0.113.7:443?sni=www.example.com&udpmode=tcp`)
++    expect(p['udp-mode']).toBe('off')
++  })
++
++  it('parses ipv6 host and defaults name', () => {
++    const p = parseUri(`snowlink://${KEY}@[2001:db8::7]:8443`)
++    expect(p.server).toBe('2001:db8::7')
++    expect(p.port).toBe(8443)
++    expect(p.name).toContain('Snowlink')
++  })
++
++  it('rejects bad input', () => {
++    expect(() => parseUri('snowlink://example.com:443')).toThrow()
++    expect(() => parseUri(`snowlink://${KEY}@h:443?ports=abc`)).toThrow()
++    expect(() => parseUri(`snowlink://${KEY}@h:443?udpmode=x`)).toThrow()
++  })
++})
+diff --git a/src/utils/uri-parser/snowlink.ts b/src/utils/uri-parser/snowlink.ts
+new file mode 100644
+index 00000000..c2cb1852
+--- /dev/null
++++ b/src/utils/uri-parser/snowlink.ts
+@@ -0,0 +1,94 @@
++import {
++  decodeAndTrim,
++  parseInteger,
++  parsePortOrDefault,
++  parseQueryStringNormalized,
++  parseUrlLike,
++  safeDecodeURIComponent,
++  stripUriScheme,
++} from './helpers'
++
++function parsePortList(value: string | undefined): string | undefined {
++  if (!value) return undefined
++  const ports = value
++    .split(',')
++    .map((item) => item.trim())
++    .filter(Boolean)
++  for (const p of ports) {
++    if (!/^\d{1,5}(-\d{1,5})?$/.test(p)) {
++      throw new Error('Invalid snowlink port list')
++    }
++  }
++  return ports.length > 0 ? ports.join(',') : undefined
++}
++
++// snowlink://<key>@<host>:<port>?ports=..&udp=..&alt=..&sni=..&qsni=..&fp=..&udpmode=..&pin=..&hedge=..&up=..&down=..#name
++export function URI_Snowlink(line: string): IProxySnowlinkConfig {
++  const afterScheme = stripUriScheme(line, 'snowlink', 'Invalid snowlink uri')
++  if (!afterScheme) {
++    throw new Error('Invalid snowlink uri')
++  }
++  const {
++    auth: keyRaw,
++    host: server,
++    port,
++    query: addons,
++    fragment: nameRaw,
++  } = parseUrlLike(afterScheme, {
++    requireAuth: true,
++    errorMessage: 'Invalid snowlink uri',
++  })
++  if (!server) {
++    throw new Error('Invalid snowlink uri')
++  }
++  const portNum = parsePortOrDefault(port, 443)
++  const key = safeDecodeURIComponent(keyRaw) ?? keyRaw
++  const name = decodeAndTrim(nameRaw) ?? `Snowlink ${server}:${portNum}`
++  const params = parseQueryStringNormalized(addons)
++
++  const proxy: IProxySnowlinkConfig = {
++    type: 'snowlink',
++    name,
++    server,
++    port: portNum,
++    key,
++    udp: true,
++  }
++  const ports = parsePortList(params.ports)
++  if (ports) proxy.ports = ports
++  const udpPorts = parsePortList(params.udp)
++  if (udpPorts) proxy['udp-ports'] = udpPorts
++  if (params.hop) proxy['hop-interval'] = params.hop
++  if (params.alt) {
++    const alt = params.alt
++      .split(',')
++      .map((item) => item.trim().replace(/^\[|\]$/g, ''))
++      .filter(Boolean)
++    if (alt.length > 0) proxy['alt-servers'] = alt
++  }
++  if (params.sni) proxy.sni = params.sni
++  if (params.qsni) proxy['quic-sni'] = params.qsni
++  if (params.fp) proxy['client-fingerprint'] = params.fp as ClientFingerprint
++  if (params.udpmode) {
++    const modeMap: Record<string, 'auto' | 'off' | 'force'> = {
++      auto: 'auto',
++      off: 'off',
++      tcp: 'off',
++      force: 'force',
++      udp: 'force',
++    }
++    const mapped = modeMap[params.udpmode.toLowerCase()]
++    if (!mapped) {
++      throw new Error('Invalid snowlink udpmode')
++    }
++    proxy['udp-mode'] = mapped
++  }
++  if (params.pin) proxy.pin = params.pin
++  if (params.hedge === '1' || params.hedge === 'true') proxy.hedge = true
++  if (params.split === '1' || params.split === 'true') proxy.split = true
++  const up = parseInteger(params.up)
++  if (up !== undefined) proxy.up = up
++  const down = parseInteger(params.down)
++  if (down !== undefined) proxy.down = down
++  return proxy
++}
+-- 
+2.55.0.windows.3
+

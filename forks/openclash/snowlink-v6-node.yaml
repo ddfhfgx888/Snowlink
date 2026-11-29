@@ -1,0 +1,16 @@
+# OpenWrt/OpenClash 节点示例：IPv6 统一节点（TCP 与 UDP 同端口 443，无 pin，用公共 CA 证书）
+# 把 <YOUR_KEY> 换成服务端 `snowlink-server uri` 输出链接中 @ 前面的密钥。不要把真实密钥提交进仓库。
+proxies:
+  - name: snowlink-v6
+    type: snowlink
+    uri: "snowlink://<YOUR_KEY>@v6.example.com:443?udp=443#snowlink-v6"
+    # udp-mode: auto      # 默认；唯一的承载开关（auto | off | force）
+    # split: true         # 可选，默认关
+
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [snowlink-v6, DIRECT]
+
+rules:
+  - MATCH,PROXY

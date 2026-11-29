@@ -1,0 +1,34 @@
+# OpenClash / mihomo 节点模板：一台服务器 = 一个节点 = 一条链接
+# 上传方式见 openclash/README.md。把 <...> 换成你自己的值；密钥不要提交到仓库。
+proxies:
+  # 写法一（推荐）：直接粘贴服务端 `snowlink-server uri` 打印的链接
+  - name: snowlink
+    type: snowlink
+    uri: "snowlink://<key>@<host>:<port>?ports=<tcp端口,...>&udp=<udp端口>&pin=<证书指纹>&alt=[<ipv6>]"
+    # split: true        # 可选：UDP 被限速时只让 UDP 关联走 QUIC，TCP 仍走 TCP（默认关）
+    # udp-mode: auto     # auto(默认) | off | force，唯一的承载开关
+    # hedge: true        # 可选：对冲开流（默认关）
+
+  # 写法二：显式字段（与写法一等价；显式字段会覆盖链接里的同名参数）
+  # - name: snowlink-explicit
+  #   type: snowlink
+  #   server: snow.example.com          # 域名时证书必须对它有效；IP 时必须写 sni
+  #   port: 443
+  #   ports: "443,8443,2053"            # 全部 TCP 端口
+  #   udp-ports: "443"                  # QUIC 端口，可以与 TCP 端口相同（统一节点）
+  #   alt-servers: ["2001:db8::7"]      # 同一节点的 IPv6
+  #   key: <base64url 32字节>
+  #   sni: snow.example.com
+  #   pin: <SPKI SHA-256 base64url>     # 仅自签名证书需要
+  #   up: 30                            # Mbps；up 和 down 都填则 UDP 用 Brutal，否则 BBR
+  #   down: 200
+  #   split: true
+  #   udp: true
+
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [snowlink, DIRECT]
+
+rules:
+  - MATCH,PROXY

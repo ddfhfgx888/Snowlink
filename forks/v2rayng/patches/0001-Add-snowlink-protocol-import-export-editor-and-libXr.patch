@@ -1,0 +1,475 @@
+From 5591aede84c4006b599df26c621127ff35ab9b9a Mon Sep 17 00:00:00 2001
+From: snowlink <snowlink@localhost>
+Date: Sat, 28 Nov 2026 06:51:32 +0000
+Subject: [PATCH] Add snowlink protocol import/export, editor and libXray
+ outbound
+
+---
+ V2rayNG/app/src/main/AndroidManifest.xml      |   4 +
+ .../src/main/java/com/v2ray/ang/AppConfig.kt  |   1 +
+ .../com/v2ray/ang/core/CoreOutboundBuilder.kt |  12 ++
+ .../java/com/v2ray/ang/dto/V2rayConfig.kt     |   2 +
+ .../java/com/v2ray/ang/enums/EConfigType.kt   |   1 +
+ .../java/com/v2ray/ang/fmt/SnowlinkFmt.kt     | 114 +++++++++++++++++
+ .../com/v2ray/ang/handler/AngConfigManager.kt |   3 +
+ .../v2ray/ang/ui/mobile/main/MainActivity.kt  |   3 +
+ .../mobile/server/ServerSnowlinkActivity.kt   | 118 ++++++++++++++++++
+ .../java/com/v2ray/ang/fmt/SnowlinkFmtTest.kt |  48 +++++++
+ 10 files changed, 306 insertions(+)
+ create mode 100644 V2rayNG/app/src/main/java/com/v2ray/ang/fmt/SnowlinkFmt.kt
+ create mode 100644 V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/server/ServerSnowlinkActivity.kt
+ create mode 100644 V2rayNG/app/src/test/java/com/v2ray/ang/fmt/SnowlinkFmtTest.kt
+
+diff --git a/V2rayNG/app/src/main/AndroidManifest.xml b/V2rayNG/app/src/main/AndroidManifest.xml
+index da0e3dd..4e378de 100644
+--- a/V2rayNG/app/src/main/AndroidManifest.xml
++++ b/V2rayNG/app/src/main/AndroidManifest.xml
+@@ -122,6 +122,10 @@
+             android:name=".ui.mobile.server.ServerMasqueActivity"
+             android:exported="false"
+             android:windowSoftInputMode="stateUnchanged|adjustResize" />
++        <activity
++            android:name=".ui.mobile.server.ServerSnowlinkActivity"
++            android:exported="false"
++            android:windowSoftInputMode="stateUnchanged|adjustResize" />
+         <activity
+             android:name=".ui.mobile.server.ServerCustomConfigActivity"
+             android:exported="false"
+diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/AppConfig.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/AppConfig.kt
+index d68aaeb..5d73599 100644
+--- a/V2rayNG/app/src/main/java/com/v2ray/ang/AppConfig.kt
++++ b/V2rayNG/app/src/main/java/com/v2ray/ang/AppConfig.kt
+@@ -229,6 +229,7 @@ object AppConfig {
+     const val HYSTERIA = "hysteria://"
+     const val HYSTERIA2 = "hysteria2://"
+     const val MASQUE = "masque://"
++    const val SNOWLINK = "snowlink://"
+     const val HY2 = "hy2://"
+     const val V2RAYNFMTS = "v2rayn://"
+ 
+diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/core/CoreOutboundBuilder.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/core/CoreOutboundBuilder.kt
+index 2ebc60c..2bc028b 100644
+--- a/V2rayNG/app/src/main/java/com/v2ray/ang/core/CoreOutboundBuilder.kt
++++ b/V2rayNG/app/src/main/java/com/v2ray/ang/core/CoreOutboundBuilder.kt
+@@ -9,6 +9,7 @@ import com.v2ray.ang.enums.EConfigType
+ import com.v2ray.ang.enums.NetworkType
+ import com.v2ray.ang.extension.isNotNullEmpty
+ import com.v2ray.ang.extension.nullIfBlank
++import com.v2ray.ang.fmt.SnowlinkFmt
+ import com.v2ray.ang.handler.MmkvManager
+ import com.v2ray.ang.util.HttpUtil
+ import com.v2ray.ang.util.JsonUtil
+@@ -32,6 +33,7 @@ object CoreOutboundBuilder {
+             EConfigType.WIREGUARD -> toOutboundWireguard(profileItem)
+             EConfigType.HYSTERIA2 -> toOutboundHysteria2(profileItem)
+             EConfigType.MASQUE -> toOutboundMasque(profileItem)
++            EConfigType.SNOWLINK -> toOutboundSnowlink(profileItem)
+             EConfigType.HTTP -> toOutboundHttp(profileItem)
+             else -> null
+         }
+@@ -55,6 +57,7 @@ object CoreOutboundBuilder {
+                 || protocol.equals(EConfigType.HYSTERIA2.name, true)
+                 || protocol.equals(EConfigType.HYSTERIA.name, true)
+                 || protocol.equals(EConfigType.MASQUE.name, true)
++                || protocol.equals(EConfigType.SNOWLINK.name, true)
+             ) {
+                 muxEnabled = false
+             } else if (outbound.streamSettings?.network == NetworkType.XHTTP.type) {
+@@ -327,6 +330,15 @@ object CoreOutboundBuilder {
+         return outboundBean
+     }
+ 
++    private fun toOutboundSnowlink(profileItem: ProfileItem): OutboundBean {
++        return OutboundBean(
++            protocol = "snowlink",
++            settings = OutboundBean.OutSettingsBean(
++                uri = SnowlinkFmt.buildFullUri(profileItem)
++            )
++        )
++    }
++
+     private fun toOutboundMasque(profileItem: ProfileItem): OutboundBean? {
+         val outboundBean = createInitOutbound(EConfigType.MASQUE) ?: return null
+         profileItem.network = NetworkType.MASQUE.type
+diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/dto/V2rayConfig.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/dto/V2rayConfig.kt
+index 671b96d..57c846d 100644
+--- a/V2rayNG/app/src/main/java/com/v2ray/ang/dto/V2rayConfig.kt
++++ b/V2rayNG/app/src/main/java/com/v2ray/ang/dto/V2rayConfig.kt
+@@ -101,6 +101,8 @@ data class V2rayConfig(
+             var reserved: List<Int>? = null,
+             var mtu: Int? = null,
+             var remoteDNS: List<String>? = null,
++            /*Snowlink*/
++            var uri: String? = null,
+         ) {
+             data class WireGuardBean(
+                 var publicKey: String = "",
+diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/enums/EConfigType.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/enums/EConfigType.kt
+index f987470..d10aeba 100644
+--- a/V2rayNG/app/src/main/java/com/v2ray/ang/enums/EConfigType.kt
++++ b/V2rayNG/app/src/main/java/com/v2ray/ang/enums/EConfigType.kt
+@@ -16,6 +16,7 @@ enum class EConfigType(val value: Int, val protocolScheme: String) {
+     HYSTERIA(900, AppConfig.HYSTERIA),
+     HTTP(10, AppConfig.HTTP),
+     MASQUE(11, AppConfig.MASQUE),
++    SNOWLINK(12, AppConfig.SNOWLINK),
+     POLICYGROUP(101, AppConfig.CUSTOM),
+     PROXYCHAIN(102, AppConfig.CUSTOM),
+     CUSTOM_OUTBOUND(103, AppConfig.CUSTOM);
+diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/fmt/SnowlinkFmt.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/fmt/SnowlinkFmt.kt
+new file mode 100644
+index 0000000..126fd96
+--- /dev/null
++++ b/V2rayNG/app/src/main/java/com/v2ray/ang/fmt/SnowlinkFmt.kt
+@@ -0,0 +1,114 @@
++package com.v2ray.ang.fmt
++
++import com.v2ray.ang.dto.entities.ProfileItem
++import com.v2ray.ang.enums.EConfigType
++import com.v2ray.ang.extension.idnHost
++import com.v2ray.ang.extension.nullIfBlank
++import com.v2ray.ang.util.Utils
++import java.net.URI
++import java.net.URLEncoder
++
++/**
++ * snowlink://<key>@<host>:<port>?ports=..&udp=..&hop=..&alt=..&sni=..&qsni=..&pin=..&fp=..&udpmode=..&up=..&down=..&split=1#name
++ * Field mapping onto ProfileItem:
++ *   password            -> key (32-byte base64url)
++ *   host                -> ports (TCP ports)
++ *   portHopping         -> udp (UDP ports / ranges, e.g. 443,20000-20100)
++ *   portHoppingInterval -> hop (e.g. 30s, 0)
++ *   localAddress        -> alt (alternate servers)
++ *   sni                 -> sni
++ *   authority           -> qsni
++ *   pinnedCA256         -> pin
++ *   fingerPrint         -> fp
++ *   mode                -> udpmode (auto | off | force)
++ *   bandwidthUp         -> up (Mbps)
++ *   bandwidthDown       -> down (Mbps)
++ *   obfs                -> "split" when split=1
++ */
++object SnowlinkFmt : FmtBase() {
++
++    val UDP_MODES = listOf("auto", "off", "force")
++    val FINGERPRINTS = listOf("chrome", "firefox", "safari", "edge", "ios", "random")
++
++    fun normalizeUdpMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
++        "off", "tcp" -> "off"
++        "force", "udp", "on" -> "force"
++        else -> "auto"
++    }
++
++    fun parse(str: String): ProfileItem? {
++        val uri = URI(Utils.fixIllegalUrl(str))
++        val key = uri.userInfo?.takeIf { it.isNotBlank() } ?: return null
++        val host = uri.idnHost.trim('[', ']')
++        if (host.isEmpty()) return null
++
++        val queryParam = if (uri.rawQuery.isNullOrEmpty()) emptyMap() else getQueryParam(uri)
++        val config = ProfileItem.create(EConfigType.SNOWLINK)
++        config.remarks = Utils.decodeURIComponent(uri.fragment.orEmpty()).ifEmpty { "Snowlink $host" }
++        config.server = host
++        config.serverPort = (if (uri.port > 0) uri.port else 443).toString()
++        config.password = key
++        config.host = queryParam["ports"]?.nullIfBlank()
++        config.portHopping = queryParam["udp"]?.nullIfBlank()
++        config.portHoppingInterval = queryParam["hop"]?.nullIfBlank()
++        config.localAddress = queryParam["alt"]?.nullIfBlank()
++        config.sni = queryParam["sni"]?.nullIfBlank()
++        config.authority = queryParam["qsni"]?.nullIfBlank()
++        config.pinnedCA256 = queryParam["pin"]?.nullIfBlank()
++        config.fingerPrint = queryParam["fp"]?.nullIfBlank() ?: "chrome"
++        config.mode = normalizeUdpMode(queryParam["udpmode"])
++        config.bandwidthUp = queryParam["up"]?.nullIfBlank()
++        config.bandwidthDown = queryParam["down"]?.nullIfBlank()
++        config.obfs = if (queryParam["split"] == "1") "split" else null
++        return config
++    }
++
++    private fun encodePart(s: String): String =
++        URLEncoder.encode(s, "UTF-8").replace("+", "%20")
++
++    /** Returns "<key>@<host>:<port>?<query>#<remarks>" (without "snowlink://" scheme prefix). */
++    fun toUri(config: ProfileItem): String {
++        val query = buildQuery(config)
++        val host = Utils.getIpv6Address(config.server?.trim('[', ']'))
++        val port = config.serverPort?.nullIfBlank() ?: "443"
++        val key = config.password.orEmpty()
++        val remark = if (config.remarks.isNotBlank()) "#${encodePart(config.remarks)}" else ""
++        val qPart = if (query.isNotEmpty()) "?$query" else ""
++        return "$key@$host:$port$qPart$remark"
++    }
++
++    /** Returns full "snowlink://..." URI (without fragment) for Xray outbound settings.uri. */
++    fun buildFullUri(config: ProfileItem): String {
++        val query = buildQuery(config)
++        val host = Utils.getIpv6Address(config.server?.trim('[', ']'))
++        val port = config.serverPort?.nullIfBlank() ?: "443"
++        val key = config.password.orEmpty()
++        val qPart = if (query.isNotEmpty()) "?$query" else ""
++        return "snowlink://$key@$host:$port$qPart"
++    }
++
++    private fun buildQuery(config: ProfileItem): String {
++        val parts = mutableListOf<String>()
++        config.host?.nullIfBlank()?.let { parts.add("ports=${it.trim()}") }
++        config.portHopping?.nullIfBlank()?.let { parts.add("udp=${it.trim()}") }
++        config.portHoppingInterval?.nullIfBlank()?.let { parts.add("hop=${it.trim()}") }
++        config.localAddress?.nullIfBlank()?.let { parts.add("alt=${it.trim()}") }
++        config.sni?.nullIfBlank()?.let { parts.add("sni=${encodePart(it.trim())}") }
++        config.authority?.nullIfBlank()?.let { parts.add("qsni=${encodePart(it.trim())}") }
++        config.pinnedCA256?.nullIfBlank()?.let { parts.add("pin=${encodePart(it.trim())}") }
++        val fp = config.fingerPrint?.trim().orEmpty()
++        if (fp.isNotEmpty() && !fp.equals("chrome", ignoreCase = true)) {
++            parts.add("fp=${encodePart(fp)}")
++        }
++        val mode = normalizeUdpMode(config.mode)
++        if (mode != "auto") {
++            parts.add("udpmode=$mode")
++        }
++        config.bandwidthUp?.trim()?.toIntOrNull()?.takeIf { it > 0 }?.let { parts.add("up=$it") }
++        config.bandwidthDown?.trim()?.toIntOrNull()?.takeIf { it > 0 }?.let { parts.add("down=$it") }
++        if (config.obfs == "split") {
++            parts.add("split=1")
++        }
++        return parts.joinToString("&")
++    }
++}
+diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/handler/AngConfigManager.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/handler/AngConfigManager.kt
+index 686a509..af1d16f 100644
+--- a/V2rayNG/app/src/main/java/com/v2ray/ang/handler/AngConfigManager.kt
++++ b/V2rayNG/app/src/main/java/com/v2ray/ang/handler/AngConfigManager.kt
+@@ -18,6 +18,7 @@ import com.v2ray.ang.fmt.CustomOutboundFmt
+ import com.v2ray.ang.fmt.Hysteria2Fmt
+ import com.v2ray.ang.fmt.MasqueFmt
+ import com.v2ray.ang.fmt.ShadowsocksFmt
++import com.v2ray.ang.fmt.SnowlinkFmt
+ import com.v2ray.ang.fmt.SocksFmt
+ import com.v2ray.ang.fmt.TrojanFmt
+ import com.v2ray.ang.fmt.V2rayNFmt
+@@ -52,6 +53,7 @@ object AngConfigManager {
+             EConfigType.WIREGUARD.protocolScheme to WireguardFmt::parse,
+             EConfigType.HYSTERIA2.protocolScheme to Hysteria2Fmt::parse,
+             EConfigType.MASQUE.protocolScheme to MasqueFmt::parse,
++            EConfigType.SNOWLINK.protocolScheme to SnowlinkFmt::parse,
+             AppConfig.HY2 to Hysteria2Fmt::parse,
+         )
+     }
+@@ -169,6 +171,7 @@ object AngConfigManager {
+                 EConfigType.WIREGUARD -> WireguardFmt.toUri(config)
+                 EConfigType.HYSTERIA2 -> Hysteria2Fmt.toUri(config)
+                 EConfigType.MASQUE -> MasqueFmt.toUri(config)
++                EConfigType.SNOWLINK -> SnowlinkFmt.toUri(config)
+                 else -> {}
+             }
+         } catch (e: Exception) {
+diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/MainActivity.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/MainActivity.kt
+index 61b533d..4e9f001 100644
+--- a/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/MainActivity.kt
++++ b/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/MainActivity.kt
+@@ -32,6 +32,7 @@ import com.v2ray.ang.ui.mobile.server.ServerGroupActivity
+ import com.v2ray.ang.ui.mobile.server.ServerHttpActivity
+ import com.v2ray.ang.ui.mobile.server.ServerHysteria2Activity
+ import com.v2ray.ang.ui.mobile.server.ServerMasqueActivity
++import com.v2ray.ang.ui.mobile.server.ServerSnowlinkActivity
+ import com.v2ray.ang.ui.mobile.server.ServerProxyChainActivity
+ import com.v2ray.ang.ui.mobile.server.ServerShadowsocksActivity
+ import com.v2ray.ang.ui.mobile.server.ServerSocksActivity
+@@ -203,6 +204,7 @@ open class MainActivity : HelperBaseComponentActivity() {
+             EConfigType.WIREGUARD.value -> Intent(this, ServerWireguardActivity::class.java)
+             EConfigType.HYSTERIA2.value -> Intent(this, ServerHysteria2Activity::class.java)
+             EConfigType.MASQUE.value -> Intent(this, ServerMasqueActivity::class.java)
++            EConfigType.SNOWLINK.value -> Intent(this, ServerSnowlinkActivity::class.java)
+             else -> Intent(this, ServerHttpActivity::class.java).apply {
+                 putExtra("createConfigType", createConfigType)
+             }
+@@ -247,6 +249,7 @@ open class MainActivity : HelperBaseComponentActivity() {
+             EConfigType.WIREGUARD -> ServerWireguardActivity::class.java
+             EConfigType.HYSTERIA2 -> ServerHysteria2Activity::class.java
+             EConfigType.MASQUE -> ServerMasqueActivity::class.java
++            EConfigType.SNOWLINK -> ServerSnowlinkActivity::class.java
+             else -> ServerHttpActivity::class.java
+         }
+         val intent = Intent(this, activityClass).apply {
+diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/server/ServerSnowlinkActivity.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/server/ServerSnowlinkActivity.kt
+new file mode 100644
+index 0000000..5c6afc8
+--- /dev/null
++++ b/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/server/ServerSnowlinkActivity.kt
+@@ -0,0 +1,118 @@
++package com.v2ray.ang.ui.mobile.server
++
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.saveable.rememberSaveable
++import com.v2ray.ang.dto.entities.ProfileItem
++import com.v2ray.ang.enums.EConfigType
++import com.v2ray.ang.fmt.SnowlinkFmt
++import com.v2ray.ang.ui.mobile.compose.FormDropdownField
++import com.v2ray.ang.ui.mobile.compose.FormTextField
++import com.v2ray.ang.ui.mobile.compose.SettingsSwitchItem
++
++class ServerSnowlinkActivity : BaseServerActivity() {
++
++    override val serverConfigType: EConfigType = EConfigType.SNOWLINK
++
++    @Composable
++    override fun ScreenContent() {
++        val uiState = rememberSaveable(saver = ServerUiState.Saver) {
++            ServerUiState.from(initialConfig = initialConfig).apply {
++                if (mode.isBlank()) mode = "auto"
++                if (fingerPrint.isBlank()) fingerPrint = "chrome"
++                if (initialConfig == null) {
++                    localAddress = ""
++                }
++            }
++        }.apply {
++            configType = EConfigType.SNOWLINK
++        }
++
++        ServerEditorScaffold(
++            title = "Snowlink",
++            onSaveClick = { saveServer(uiState) }
++        ) {
++            CommonBasicFields(uiState)
++            SnowlinkProtocolFields(uiState)
++        }
++    }
++
++    override fun validateProtocolConfig(config: ProfileItem): Boolean {
++        if (config.password.isNullOrBlank()) {
++            return false
++        }
++        config.mode = SnowlinkFmt.normalizeUdpMode(config.mode)
++        return true
++    }
++
++    @Composable
++    private fun SnowlinkProtocolFields(state: ServerUiState) {
++        FormTextField(
++            label = "Key (base64url 32B)",
++            value = state.password,
++            onValueChange = { state.password = it },
++            isError = state.isPasswordError
++        )
++        FormTextField(
++            label = "TCP Ports (ports, e.g. 443,8443)",
++            value = state.host,
++            onValueChange = { state.host = it }
++        )
++        FormTextField(
++            label = "UDP Ports (udp, e.g. 443,20000-20100)",
++            value = state.portHopping,
++            onValueChange = { state.portHopping = it }
++        )
++        FormTextField(
++            label = "UDP Hop Interval (hop, e.g. 30s / 0=off)",
++            value = state.portHoppingInterval,
++            onValueChange = { state.portHoppingInterval = it }
++        )
++        FormDropdownField(
++            label = "Transport Mode (udpmode)",
++            value = SnowlinkFmt.normalizeUdpMode(state.mode),
++            options = SnowlinkFmt.UDP_MODES,
++            onValueChange = { state.mode = it }
++        )
++        FormTextField(
++            label = "SNI (sni)",
++            value = state.sni,
++            onValueChange = { state.sni = it }
++        )
++        FormTextField(
++            label = "QUIC SNI (qsni)",
++            value = state.authority,
++            onValueChange = { state.authority = it }
++        )
++        FormTextField(
++            label = "Cert Pin (pin)",
++            value = state.pinnedCA256,
++            onValueChange = { state.pinnedCA256 = it }
++        )
++        FormDropdownField(
++            label = "Fingerprint (fp)",
++            value = state.fingerPrint.ifBlank { "chrome" },
++            options = SnowlinkFmt.FINGERPRINTS,
++            onValueChange = { state.fingerPrint = it }
++        )
++        FormTextField(
++            label = "Alt Servers (alt, e.g. [2001:db8::7])",
++            value = state.localAddress,
++            onValueChange = { state.localAddress = it }
++        )
++        FormTextField(
++            label = "Up Mbps (up, 0=BBR)",
++            value = state.bandwidthUp,
++            onValueChange = { state.bandwidthUp = it }
++        )
++        FormTextField(
++            label = "Down Mbps (down, 0=BBR)",
++            value = state.bandwidthDown,
++            onValueChange = { state.bandwidthDown = it }
++        )
++        SettingsSwitchItem(
++            title = "UDP Split (split=1)",
++            checked = state.obfs == "split",
++            onCheckedChange = { state.obfs = if (it) "split" else "" }
++        )
++    }
++}
+diff --git a/V2rayNG/app/src/test/java/com/v2ray/ang/fmt/SnowlinkFmtTest.kt b/V2rayNG/app/src/test/java/com/v2ray/ang/fmt/SnowlinkFmtTest.kt
+new file mode 100644
+index 0000000..81dc81a
+--- /dev/null
++++ b/V2rayNG/app/src/test/java/com/v2ray/ang/fmt/SnowlinkFmtTest.kt
+@@ -0,0 +1,48 @@
++package com.v2ray.ang.fmt
++
++import com.v2ray.ang.enums.EConfigType
++import org.junit.jupiter.api.Assertions.assertEquals
++import org.junit.jupiter.api.Assertions.assertNotNull
++import org.junit.jupiter.api.Assertions.assertNull
++import org.junit.jupiter.api.Test
++
++class SnowlinkFmtTest {
++
++    private val key = "q3V0000000000000000000000000000000000000000"
++
++    @Test
++    fun parseAndRoundTripFullUri() {
++        val uri = "snowlink://$key@203.0.113.7:443?ports=443,8443&udp=443,20000-20100&hop=30s&alt=[2001:db8::7]&sni=www.example.com&qsni=q.example.com&pin=abcPIN&fp=firefox&udpmode=udp&up=50&down=200&split=1#home"
++        val item = SnowlinkFmt.parse(uri)
++        assertNotNull(item)
++        assertEquals(EConfigType.SNOWLINK, item!!.configType)
++        assertEquals("203.0.113.7", item.server)
++        assertEquals("443", item.serverPort)
++        assertEquals(key, item.password)
++        assertEquals("443,8443", item.host)
++        assertEquals("443,20000-20100", item.portHopping)
++        assertEquals("30s", item.portHoppingInterval)
++        assertEquals("force", item.mode)
++        assertEquals("split", item.obfs)
++
++        val exported = "snowlink://" + SnowlinkFmt.toUri(item)
++        assertEquals(
++            "snowlink://$key@203.0.113.7:443?ports=443,8443&udp=443,20000-20100&hop=30s&alt=[2001:db8::7]&sni=www.example.com&qsni=q.example.com&pin=abcPIN&fp=firefox&udpmode=force&up=50&down=200&split=1#home",
++            exported
++        )
++    }
++
++    @Test
++    fun parseIpv6AndTcpAlias() {
++        val item = SnowlinkFmt.parse("snowlink://$key@[2001:db8::7]:8443?sni=www.example.com&udpmode=tcp#v6")
++        assertNotNull(item)
++        assertEquals("2001:db8::7", item!!.server)
++        assertEquals("off", item.mode)
++        assertEquals("snowlink://$key@[2001:db8::7]:8443?sni=www.example.com&udpmode=off", SnowlinkFmt.buildFullUri(item))
++    }
++
++    @Test
++    fun rejectsMissingKey() {
++        assertNull(SnowlinkFmt.parse("snowlink://example.com:443"))
++    }
++}
+-- 
+2.55.0.windows.3
+

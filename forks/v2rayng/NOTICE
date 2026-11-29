@@ -1,0 +1,12 @@
+Upstream Project: 2dust/v2rayNG (https://github.com/2dust/v2rayNG)
+License: GNU General Public License v3.0 (GPL-3.0)
+
+The patches and build scripts in this directory add Snowlink protocol support
+(URI import/export, Jetpack Compose editor, libXray outbound) to v2rayNG.
+In accordance with GPL-3.0:
+- These patches and any compiled v2rayNG APKs distributed from them are
+  licensed under GPL-3.0.
+- Corresponding complete source code must be made available whenever APKs
+  are distributed.
+
+Full GPL-3.0 text: https://www.gnu.org/licenses/gpl-3.0.txt

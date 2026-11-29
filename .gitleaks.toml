@@ -1,0 +1,11 @@
+title = "snowlink gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "go.sum integrity hashes (h1:...) are not secrets; matches full and diff-hunk-truncated hashes"
+regexTarget = "line"
+regexes = [
+  '''\bh1:[A-Za-z0-9+/]{20,}={0,2}''',
+]

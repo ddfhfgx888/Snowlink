@@ -1,0 +1,13 @@
+Upstream Project: MetaCubeX/mihomo (https://github.com/MetaCubeX/mihomo)
+License: GNU General Public License v3.0 (GPL-3.0)
+
+The patches in this directory add the `snowlink` outbound adapter to mihomo.
+In accordance with GPL-3.0:
+- These patches and any modified mihomo source tree or compiled binary derived
+  from them are licensed under GPL-3.0.
+- If you distribute compiled binaries built from this directory, you must also
+  provide access to the corresponding complete source code (including the
+  upstream pinned commit in ../PINS.txt, these patches, and the linked snowlink
+  core).
+
+Full GPL-3.0 text: https://www.gnu.org/licenses/gpl-3.0.txt

@@ -1,0 +1,18 @@
+{
+  "listen": ["0.0.0.0:443", "[::]:443"],
+  "listen_tcp": ["0.0.0.0:8443", "0.0.0.0:2053"],
+  "users": [
+    {"name": "me", "key": "REPLACE_WITH_snowlink-server_genkey"}
+  ],
+  "tls": {
+    "acme": {
+      "domains": ["example.com"],
+      "email": "me@example.com",
+      "ca": ["letsencrypt", "zerossl"]
+    }
+  },
+  "cover": {"upstream": "127.0.0.1:8080"},
+  "dns": {"servers": ["1.1.1.1:53", "8.8.8.8:53"], "prefer": "ipv4"},
+  "limits": {"max_sessions": 512, "memory_mb": 256},
+  "log_level": "info"
+}

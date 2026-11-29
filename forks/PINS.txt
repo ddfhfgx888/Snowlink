@@ -1,0 +1,9 @@
+# name  repo  commit  date  branch  licence
+xray        https://github.com/XTLS/Xray-core                  c456141815359e1d2c00dfc673f5f26adf22fae2  2026-11-11  main    MPL-2.0
+mihomo      https://github.com/MetaCubeX/mihomo                0455d0d28c4526937380505153e65a843d8612e8  2026-11-11  Meta    GPL-3.0  (v1.19.34)
+clash-verge https://github.com/clash-verge-rev/clash-verge-rev d2e294ccceea752dc4931b8c3753378d7b0ec5c6  2026-11-14  dev     GPL-3.0
+v2rayn      https://github.com/2dust/v2rayN                    18de5da98ad08129583e0d0f6f1fb234c7f4aaa1  2026-11-14  master  GPL-3.0
+v2rayng     https://github.com/2dust/v2rayNG                   30431ec2c79051c1ee07f2666eae601771ebb31e  2026-11-28  master  GPL-3.0
+openclash   https://github.com/vernesong/OpenClash             e553e82e01c697aefbe1555261a503f425e00ccd  2026-10-11  master  MIT
+sing-box    https://github.com/SagerNet/sing-box               ba9101f82b6a89fe3763acd05c42bd94093d0719  2026-11-14  testing GPL-3.0+ (reference only)
+flclash     https://github.com/chen08209/FlClash               deba70d80d2af509171f9c6465de9d14719f0399  2026-11-26  main    GPL-3.0  (v0.9.5; core/Clash.Meta fea29264, plugins/prism_ui cae9a435)

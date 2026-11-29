@@ -1,0 +1,937 @@
+From 6c83d2a4f9a7cac766db7e7cbf77747764e90c28 Mon Sep 17 00:00:00 2001
+From: snowlink <snowlink@localhost>
+Date: Sat, 28 Nov 2026 06:38:32 +0000
+Subject: [PATCH] Add snowlink outbound
+
+---
+ go.mod                        |  12 +
+ go.sum                        |  32 +++
+ infra/conf/snowlink.go        |  24 ++
+ infra/conf/xray.go            |   1 +
+ main/distro/all/all.go        |   1 +
+ proxy/snowlink/client.go      | 446 ++++++++++++++++++++++++++++++++++
+ proxy/snowlink/client_test.go | 168 +++++++++++++
+ proxy/snowlink/config.go      | 115 +++++++++
+ 8 files changed, 799 insertions(+)
+ create mode 100644 infra/conf/snowlink.go
+ create mode 100644 proxy/snowlink/client.go
+ create mode 100644 proxy/snowlink/client_test.go
+ create mode 100644 proxy/snowlink/config.go
+
+diff --git a/go.mod b/go.mod
+index a944589..ff2b779 100644
+--- a/go.mod
++++ b/go.mod
+@@ -38,16 +38,22 @@ require (
+ 	layeh.com/gopher-luar v1.0.11
+ 	lukechampine.com/blake3 v1.4.1
+ 	mvdan.cc/gofumpt v0.12.0
++	snowlink.local v0.0.0
+ )
+ 
+ require (
++	github.com/caddyserver/certmagic v0.25.6 // indirect
++	github.com/caddyserver/zerossl v0.1.6 // indirect
+ 	github.com/google/gopacket v1.1.19 // indirect
+ 	github.com/huin/goupnp v1.2.0 // indirect
+ 	github.com/jackpal/go-nat-pmp v1.0.2 // indirect
+ 	github.com/juju/ratelimit v1.0.2 // indirect
+ 	github.com/klauspost/compress v1.20.1 // indirect
+ 	github.com/koron/go-ssdp v0.0.4 // indirect
++	github.com/libdns/cloudflare v0.2.2 // indirect
++	github.com/libdns/libdns v1.1.1 // indirect
+ 	github.com/libp2p/go-netroute v0.2.1 // indirect
++	github.com/mholt/acmez/v3 v3.1.7 // indirect
+ 	github.com/molecule-man/go-brrr v1.2.0 // indirect
+ 	github.com/pion/dtls/v3 v3.1.5 // indirect
+ 	github.com/pion/logging v0.2.4 // indirect
+@@ -55,6 +61,10 @@ require (
+ 	github.com/quic-go/qpack v0.6.0 // indirect
+ 	github.com/vishvananda/netns v0.0.5 // indirect
+ 	github.com/wlynxg/anet v0.0.5 // indirect
++	github.com/zeebo/blake3 v0.2.4 // indirect
++	go.uber.org/multierr v1.11.0 // indirect
++	go.uber.org/zap v1.28.0 // indirect
++	go.uber.org/zap/exp v0.3.0 // indirect
+ 	go.yaml.in/yaml/v3 v3.0.5 // indirect
+ 	golang.org/x/text v0.43.0 // indirect
+ 	golang.org/x/tools v0.51.0 // indirect
+@@ -68,3 +78,5 @@ tool (
+ 	google.golang.org/grpc/cmd/protoc-gen-go-grpc
+ 	google.golang.org/protobuf/cmd/protoc-gen-go
+ )
++
++replace snowlink.local => ../../..
+diff --git a/go.sum b/go.sum
+index dbc096b..b94c964 100644
+--- a/go.sum
++++ b/go.sum
+@@ -1,12 +1,20 @@
++code.pfad.fr/check v1.1.0 h1:GWvjdzhSEgHvEHe2uJujDcpmZoySKuHQNrZMfzfO0bE=
++code.pfad.fr/check v1.1.0/go.mod h1:NiUH13DtYsb7xp5wll0U4SXx7KhXQVCtRgdC96IPfoM=
+ github.com/apernet/quic-go v0.63.1-0.20261004180939-a10df75c260c h1:cxK8qTA0YCsj68A7zLYDCfPgMTOyt3ePkHh+oXEmYU0=
+ github.com/apernet/quic-go v0.63.1-0.20261004180939-a10df75c260c/go.mod h1:J7UZVOMF2M1LiE3iiUZWPuy8YCPAcLJOwVURrfJCvc0=
+ github.com/bufbuild/protocompile v0.14.1 h1:iA73zAf/fyljNjQKwYzUHD6AD4R8KMasmwa/FBatYVw=
+ github.com/bufbuild/protocompile v0.14.1/go.mod h1:ppVdAIhbr2H8asPk6k4pY7t9zB1OU5DoEw9xY/FUi1c=
++github.com/caddyserver/certmagic v0.25.6 h1:vHMtFSLKTa6kuZz6w0SnRMpQ388tSkww8ye355BgAM4=
++github.com/caddyserver/certmagic v0.25.6/go.mod h1:xq6cRNimqW+Tv91XNc5lNHs2XYTsLhQhYiH01H4AySs=
++github.com/caddyserver/zerossl v0.1.6 h1:1yrhTx5DWi43wOJPQ+Y4mVl++EPmSqqT/4REW//lsas=
++github.com/caddyserver/zerossl v0.1.6/go.mod h1:CxA0acn7oEGO6//4rtrRjYgEoa4MFw/XofZnrYwGqG4=
+ github.com/chzyer/logex v1.1.10/go.mod h1:+Ywpsq7O8HXn0nuIou7OrIPyXbp3wmkHB+jjWRnGsAI=
+ github.com/chzyer/readline v0.0.0-20180603132655-2972be24d48e/go.mod h1:nSuG5e5PlCu98SY8svDHJxuZscDgtXS6KTTbou5AhLI=
+ github.com/chzyer/test v0.0.0-20180213035817-a1ea475d72b1/go.mod h1:Q3SI9o4m/ZMnBNeIyt5eFwwo7qiLfzFZmjNmxjkiQlU=
+ github.com/ghodss/yaml v1.0.1-0.20220118164431-d8423dcdf344 h1:Arcl6UOIS/kgO2nW3A65HN+7CMjSDP/gofXL4CZt1V4=
+ github.com/ghodss/yaml v1.0.1-0.20220118164431-d8423dcdf344/go.mod h1:GIjDIg/heH5DOkXY3YJ/wNhfHsQHoXGjl8G8amsYQ1I=
++github.com/go-jose/go-jose/v4 v4.1.4 h1:moDMcTHmvE6Groj34emNPLs/qtYXRVcd6S7NHbHz3kA=
++github.com/go-jose/go-jose/v4 v4.1.4/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
+ github.com/go-quicktest/qt v1.102.0 h1:HSQxCeh5YZH3EL3W39ixjtyaEhcWSXQHtHnMBzSs474=
+ github.com/go-quicktest/qt v1.102.0/go.mod h1:p4lGIVX+8Wa6ZPNDvqcxq36XpUDLh42FLetFU7odllI=
+ github.com/golang/mock v1.7.0-rc.1 h1:YojYx61/OLFsiv6Rw1Z96LpldJIy31o+UHmwAUMJ6/U=
+@@ -41,10 +49,20 @@ github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
+ github.com/kr/pretty v0.3.1/go.mod h1:hoEshYVHaxMs3cyo3Yncou5ZscifuDolrwPKZanG3xk=
+ github.com/kr/text v0.2.0 h1:5Nx0Ya0ZqY2ygV366QzturHI13Jq95ApcVaJBhpS+AY=
+ github.com/kr/text v0.2.0/go.mod h1:eLer722TekiGuMkidMxC/pM04lWEeraHUUmBw8l2grE=
++github.com/letsencrypt/challtestsrv v1.4.2 h1:0ON3ldMhZyWlfVNYYpFuWRTmZNnyfiL9Hh5YzC3JVwU=
++github.com/letsencrypt/challtestsrv v1.4.2/go.mod h1:GhqMqcSoeGpYd5zX5TgwA6er/1MbWzx/o7yuuVya+Wk=
++github.com/letsencrypt/pebble/v2 v2.10.1 h1:oKHx3lgN4e5Nno2LKTMrVx+b+NkDptkO9aDireiBDGE=
++github.com/letsencrypt/pebble/v2 v2.10.1/go.mod h1:KtYhQ4YTjT5MtoCZ6RTCXlbrrz6cKyXROCuTpIUDJFY=
++github.com/libdns/cloudflare v0.2.2 h1:XWHv+C1dDcApqazlh08Q6pjytYLgR2a+Y3xrXFu0vsI=
++github.com/libdns/cloudflare v0.2.2/go.mod h1:w9uTmRCDlAoafAsTPnn2nJ0XHK/eaUMh86DUk8BWi60=
++github.com/libdns/libdns v1.1.1 h1:wPrHrXILoSHKWJKGd0EiAVmiJbFShguILTg9leS/P/U=
++github.com/libdns/libdns v1.1.1/go.mod h1:4Bj9+5CQiNMVGf87wjX4CY3HQJypUHRuLvlsfsZqLWQ=
+ github.com/libp2p/go-nat v1.0.1-0.20250821073202-01afc089f138 h1:YohuNPT/1k3VcThCQlBZ43PCPWPfMRS1zcxWBF2SLK8=
+ github.com/libp2p/go-nat v1.0.1-0.20250821073202-01afc089f138/go.mod h1:TXQg5tfSy+bUjnhT5728j5j/MBj7keIYqqZ1+8k/ui8=
+ github.com/libp2p/go-netroute v0.2.1 h1:V8kVrpD8GK0Riv15/7VN6RbUQ3URNZVosw7H2v9tksU=
+ github.com/libp2p/go-netroute v0.2.1/go.mod h1:hraioZr0fhBjG0ZRXJJ6Zj2IVEVNx6tDTFQfSmcq7mQ=
++github.com/mholt/acmez/v3 v3.1.7 h1:XTqpuUcRdRoIBuDoI+M4mCnRnPTPN4rqH3Mb723Rg4U=
++github.com/mholt/acmez/v3 v3.1.7/go.mod h1:Lwv6P/czh/AOq+c99tAzP68/VP92s+8y+hDs4FCgxvo=
+ github.com/miekg/dns v1.1.73 h1:uhT8nJxmTrPJYClxVxTCX+CVn6qnzSiybRk72Z6DgrE=
+ github.com/miekg/dns v1.1.73/go.mod h1:RW2Obtfd5NZHvOFe3zYG0W8koWOQtAzyHaLo8vASBuQ=
+ github.com/molecule-man/go-brrr v1.2.0 h1:dOJU45BC3Gc2WXoxAW0rgCAgVuu2gruAOGncfieA0Jw=
+@@ -87,8 +105,22 @@ github.com/yuin/goldmark v1.4.1/go.mod h1:mwnBkeHKe2W/ZEtQ+71ViKU8L12m81fl3OWwC1
+ github.com/yuin/gopher-lua v0.0.0-20190206043414-8bfc7677f583/go.mod h1:gqRgreBUhTSL0GeU64rtZ3Uq3wtjOa/TB2YfrtkCbVQ=
+ github.com/yuin/gopher-lua v1.1.2 h1:yF/FjE3hD65tBbt0VXLE13HWS9h34fdzJmrWRXwobGA=
+ github.com/yuin/gopher-lua v1.1.2/go.mod h1:7aRmXIWl37SqRf0koeyylBEzJ+aPt8A+mmkQ4f1ntR8=
++github.com/zeebo/assert v1.1.0 h1:hU1L1vLTHsnO8x8c9KAR5GmM5QscxHg5RNU5z5qbUWY=
++github.com/zeebo/assert v1.1.0/go.mod h1:Pq9JiuJQpG8JLJdtkwrJESF0Foym2/D9XMU5ciN/wJ0=
++github.com/zeebo/blake3 v0.2.4 h1:KYQPkhpRtcqh0ssGYcKLG1JYvddkEA8QwCM/yBqhaZI=
++github.com/zeebo/blake3 v0.2.4/go.mod h1:7eeQ6d2iXWRGF6npfaxl2CU+xy2Fjo2gxeyZGCRUjcE=
++github.com/zeebo/pcg v1.0.1 h1:lyqfGeWiv4ahac6ttHs+I5hwtH/+1mrhlCtVNQM2kHo=
++github.com/zeebo/pcg v1.0.1/go.mod h1:09F0S9iiKrwn9rlI5yjLkmrug154/YRW6KnnXVDM/l4=
++go.uber.org/goleak v1.3.0 h1:2K3zAYmnTNqV73imy9J1T3WC+gmCePx2hEGkimedGto=
++go.uber.org/goleak v1.3.0/go.mod h1:CoHD4mav9JJNrW/WLlf7HGZPjdw8EucARQHekz1X6bE=
+ go.uber.org/mock v0.5.2 h1:LbtPTcP8A5k9WPXj54PPPbjcI4Y6lhyOZXn+VS7wNko=
+ go.uber.org/mock v0.5.2/go.mod h1:wLlUxC2vVTPTaE3UD51E0BGOAElKrILxhVSDYQLld5o=
++go.uber.org/multierr v1.11.0 h1:blXXJkSxSSfBVBlC76pxqeO+LN3aDfLQo+309xJstO0=
++go.uber.org/multierr v1.11.0/go.mod h1:20+QtiLqy0Nd6FdQB9TLXag12DsQkrbs3htMFfDN80Y=
++go.uber.org/zap v1.28.0 h1:IZzaP1Fv73/T/pBMLk4VutPl36uNC+OSUh3JLG3FIjo=
++go.uber.org/zap v1.28.0/go.mod h1:rDLpOi171uODNm/mxFcuYWxDsqWSAVkFdX4XojSKg/Q=
++go.uber.org/zap/exp v0.3.0 h1:6JYzdifzYkGmTdRR59oYH+Ng7k49H9qVpWwNSsGJj3U=
++go.uber.org/zap/exp v0.3.0/go.mod h1:5I384qq7XGxYyByIhHm6jg5CHkGY0nsTfbDLgDDlgJQ=
+ go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
+ go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
+ go4.org/netipx v0.0.0-20231129151722-fdeea329fbba h1:0b9z3AuHCjxk0x/opv64kcgZLBseWJUpBw5I82+2U4M=
+diff --git a/infra/conf/snowlink.go b/infra/conf/snowlink.go
+new file mode 100644
+index 0000000..b4d2971
+--- /dev/null
++++ b/infra/conf/snowlink.go
+@@ -0,0 +1,24 @@
++package conf
++
++import (
++	"encoding/json"
++
++	"github.com/xtls/xray-core/proxy/snowlink"
++	"google.golang.org/protobuf/proto"
++)
++
++// SnowlinkClientConfig maps JSON outbound settings for protocol "snowlink".
++type SnowlinkClientConfig struct {
++	snowlink.Options
++}
++
++func (c *SnowlinkClientConfig) Build() (proto.Message, error) {
++	if _, err := snowlink.BuildConfig(c.Options); err != nil {
++		return nil, err
++	}
++	raw, err := json.Marshal(c.Options)
++	if err != nil {
++		return nil, err
++	}
++	return &snowlink.ClientConfig{ConfigJson: string(raw)}, nil
++}
+diff --git a/infra/conf/xray.go b/infra/conf/xray.go
+index 2c94ce5..cf03def 100644
+--- a/infra/conf/xray.go
++++ b/infra/conf/xray.go
+@@ -57,6 +57,7 @@ var (
+ 		"masque":      func() interface{} { return new(MasqueClientConfig) },
+ 		"dns":         func() interface{} { return new(DNSOutboundConfig) },
+ 		"wireguard":   func() interface{} { return &WireGuardConfig{IsClient: true} },
++		"snowlink":    func() interface{} { return new(SnowlinkClientConfig) },
+ 	}, "protocol", "settings")
+ )
+ 
+diff --git a/main/distro/all/all.go b/main/distro/all/all.go
+index 840d0e1..f41fa4b 100644
+--- a/main/distro/all/all.go
++++ b/main/distro/all/all.go
+@@ -43,6 +43,7 @@ import (
+ 	_ "github.com/xtls/xray-core/proxy/loopback"
+ 	_ "github.com/xtls/xray-core/proxy/masque"
+ 	_ "github.com/xtls/xray-core/proxy/shadowsocks"
++	_ "github.com/xtls/xray-core/proxy/snowlink"
+ 	_ "github.com/xtls/xray-core/proxy/socks"
+ 	_ "github.com/xtls/xray-core/proxy/trojan"
+ 	_ "github.com/xtls/xray-core/proxy/vless/inbound"
+diff --git a/proxy/snowlink/client.go b/proxy/snowlink/client.go
+new file mode 100644
+index 0000000..5e45222
+--- /dev/null
++++ b/proxy/snowlink/client.go
+@@ -0,0 +1,446 @@
++// Package snowlink implements the snowlink outbound protocol for Xray-core.
++// Protocol logic lives in snowlink.local/api; this package glues Xray's config,
++// routing, DNS, logging, and Android/system socket controllers onto the API.
++package snowlink
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	stdnet "net"
++	"net/netip"
++	"os"
++	"strconv"
++	"strings"
++	"sync"
++	"syscall"
++	"time"
++
++	"github.com/xtls/xray-core/common"
++	"github.com/xtls/xray-core/common/buf"
++	"github.com/xtls/xray-core/common/errors"
++	"github.com/xtls/xray-core/common/log"
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/session"
++	"github.com/xtls/xray-core/common/signal"
++	"github.com/xtls/xray-core/common/task"
++	"github.com/xtls/xray-core/core"
++	"github.com/xtls/xray-core/features/dns"
++	"github.com/xtls/xray-core/features/policy"
++	"github.com/xtls/xray-core/transport"
++	"github.com/xtls/xray-core/transport/internet"
++
++	slapi "snowlink.local/api"
++)
++
++// Options is the JSON schema for Xray outbound settings when protocol == "snowlink".
++// Either "uri" or explicit fields (or both: explicit fields override URI) may be given.
++type Options struct {
++	URI         string   `json:"uri,omitempty"`
++	Server      string   `json:"server,omitempty"`
++	Port        int      `json:"port,omitempty"`
++	Ports       string   `json:"ports,omitempty"`       // e.g. "443,8443"
++	UDPPorts    string   `json:"udpPorts,omitempty"`    // e.g. "443,20000-20100"
++	HopInterval string   `json:"hopInterval,omitempty"` // e.g. "30s", "20", "0"
++	AltServers  []string `json:"altServers,omitempty"`
++	Key         string   `json:"key,omitempty"`
++	SNI         string   `json:"sni,omitempty"`
++	QUICSNI     string   `json:"quicSni,omitempty"`
++	CertPin     string   `json:"pin,omitempty"`
++	Fingerprint string   `json:"fingerprint,omitempty"`
++	UDPMode     string   `json:"udpMode,omitempty"` // auto | off | tcp | force | udp
++	UpMbps      int      `json:"upMbps,omitempty"`
++	DownMbps    int      `json:"downMbps,omitempty"`
++	Hedge       bool     `json:"hedge,omitempty"`
++	Split       bool     `json:"split,omitempty"`
++	NoPadding   bool     `json:"noPadding,omitempty"`
++	WarmupBytes int      `json:"warmupBytes,omitempty"`
++	DialTimeout string   `json:"dialTimeout,omitempty"`
++}
++
++// BuildConfig converts Xray JSON options into a validated snowlink.ClientConfig.
++func BuildConfig(o Options) (slapi.ClientConfig, error) {
++	var cfg slapi.ClientConfig
++	if o.URI != "" {
++		c, err := slapi.ParseURI(o.URI)
++		if err != nil {
++			return cfg, err
++		}
++		cfg = c
++	}
++	if o.Server != "" {
++		cfg.Server = strings.Trim(strings.TrimSpace(o.Server), "[]")
++	}
++	if o.Ports != "" {
++		ps, _, err := parsePorts(o.Ports)
++		if err != nil {
++			return cfg, err
++		}
++		cfg.Ports = ps
++	}
++	if o.Port != 0 {
++		found := false
++		for _, p := range cfg.Ports {
++			found = found || p == o.Port
++		}
++		if !found {
++			cfg.Ports = append([]int{o.Port}, cfg.Ports...)
++		}
++	}
++	if o.UDPPorts != "" {
++		ps, hasRange, err := parsePorts(o.UDPPorts)
++		if err != nil {
++			return cfg, err
++		}
++		cfg.UDPPorts = ps
++		if hasRange && len(ps) > 1 && cfg.UDPHopInterval == 0 {
++			cfg.UDPHopInterval = slapi.DefaultHopInterval
++		}
++	}
++	if o.HopInterval != "" {
++		d, err := parseDurationOrSeconds(o.HopInterval)
++		if err != nil {
++			return cfg, fmt.Errorf("snowlink: bad hopInterval %q: %w", o.HopInterval, err)
++		}
++		cfg.UDPHopInterval = d
++	}
++	if len(o.AltServers) > 0 {
++		alts := make([]string, 0, len(o.AltServers))
++		for _, a := range o.AltServers {
++			a = strings.Trim(strings.TrimSpace(a), "[]")
++			if a != "" {
++				alts = append(alts, a)
++			}
++		}
++		cfg.AltServers = alts
++	}
++	if o.Key != "" {
++		cfg.Key = o.Key
++	}
++	if o.SNI != "" {
++		cfg.SNI = o.SNI
++	}
++	if o.QUICSNI != "" {
++		cfg.QUICSNI = o.QUICSNI
++	}
++	if o.CertPin != "" {
++		cfg.CertPin = o.CertPin
++	}
++	if o.Fingerprint != "" {
++		cfg.Fingerprint = o.Fingerprint
++	}
++	switch strings.ToLower(strings.TrimSpace(o.UDPMode)) {
++	case "":
++	case "auto":
++		cfg.UDPMode = slapi.UDPAuto
++	case "off", "tcp":
++		cfg.UDPMode = slapi.UDPOff
++	case "force", "udp", "on":
++		cfg.UDPMode = slapi.UDPForce
++	default:
++		return cfg, fmt.Errorf("snowlink: udpMode must be auto, off/tcp or force/udp, got %q", o.UDPMode)
++	}
++	if o.UpMbps != 0 {
++		cfg.UpMbps = o.UpMbps
++	}
++	if o.DownMbps != 0 {
++		cfg.DownMbps = o.DownMbps
++	}
++	if o.Hedge {
++		cfg.Hedge = true
++	}
++	if o.Split {
++		cfg.UDPSplit = true
++	}
++	if o.NoPadding {
++		cfg.NoPadding = true
++	}
++	if o.WarmupBytes != 0 {
++		cfg.WarmupBytes = o.WarmupBytes
++	}
++	if o.DialTimeout != "" {
++		d, err := parseDurationOrSeconds(o.DialTimeout)
++		if err != nil || d <= 0 {
++			return cfg, fmt.Errorf("snowlink: bad dialTimeout %q", o.DialTimeout)
++		}
++		cfg.DialTimeout = d
++	}
++	return cfg, cfg.Validate()
++}
++
++func parsePorts(expr string) ([]int, bool, error) {
++	var out []int
++	seen := make(map[int]bool)
++	hasRange := false
++	for _, part := range strings.Split(expr, ",") {
++		part = strings.TrimSpace(part)
++		if part == "" {
++			continue
++		}
++		loStr, hiStr, isRange := strings.Cut(part, "-")
++		lo, err := strconv.Atoi(strings.TrimSpace(loStr))
++		if err != nil || lo <= 0 || lo > 65535 {
++			return nil, false, fmt.Errorf("snowlink: bad port %q", part)
++		}
++		hi := lo
++		if isRange {
++			hasRange = true
++			hi, err = strconv.Atoi(strings.TrimSpace(hiStr))
++			if err != nil || hi < lo || hi > 65535 {
++				return nil, false, fmt.Errorf("snowlink: bad port range %q", part)
++			}
++		}
++		for p := lo; p <= hi; p++ {
++			if !seen[p] {
++				seen[p] = true
++				out = append(out, p)
++			}
++		}
++	}
++	return out, hasRange, nil
++}
++
++func parseDurationOrSeconds(s string) (time.Duration, error) {
++	s = strings.TrimSpace(s)
++	d, err := time.ParseDuration(s)
++	if err != nil {
++		n, err2 := strconv.Atoi(s)
++		if err2 != nil || n < 0 {
++			return 0, fmt.Errorf("invalid duration %q", s)
++		}
++		d = time.Duration(n) * time.Second
++	}
++	if d < 0 {
++		return 0, fmt.Errorf("negative duration %q", s)
++	}
++	return d, nil
++}
++
++type fdConn uintptr
++
++func (f fdConn) Control(fn func(fd uintptr)) error { fn(uintptr(f)); return nil }
++func (f fdConn) Read(func(fd uintptr) bool) error  { return os.ErrInvalid }
++func (f fdConn) Write(func(fd uintptr) bool) error { return os.ErrInvalid }
++
++var _ syscall.RawConn = fdConn(0)
++
++// Handler is the Xray outbound proxy handler for snowlink.
++type Handler struct {
++	policyManager policy.Manager
++	client        *slapi.Client
++	warmOnce      sync.Once
++}
++
++// NewClient constructs a Handler from a validated snowlink.ClientConfig.
++func NewClient(ctx context.Context, cfg slapi.ClientConfig, pm policy.Manager, dnsClient dns.Client) (*Handler, error) {
++	serverAddr := stdnet.JoinHostPort(cfg.Server, strconv.Itoa(cfg.Ports[0]))
++	cfg.Protect = func(fd uintptr) bool {
++		internet.ControllersLock.Lock()
++		ctls := append([]func(network, address string, c syscall.RawConn) error(nil), internet.Controllers...)
++		internet.ControllersLock.Unlock()
++		for _, ctl := range ctls {
++			if err := ctl("tcp", serverAddr, fdConn(fd)); err != nil {
++				return false
++			}
++		}
++		return true
++	}
++	cfg.Resolver = func(rctx context.Context, host string) ([]netip.Addr, error) {
++		if addr, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(host), "[]")); err == nil {
++			return []netip.Addr{addr.Unmap()}, nil
++		}
++		if dnsClient != nil {
++			ips, _, err := dnsClient.LookupIP(host, dns.IPOption{IPv4Enable: true, IPv6Enable: true})
++			if err == nil && len(ips) > 0 {
++				out := make([]netip.Addr, 0, len(ips))
++				for _, ip := range ips {
++					if a, ok := netip.AddrFromSlice(ip); ok {
++						out = append(out, a.Unmap())
++					}
++				}
++				if len(out) > 0 {
++					return out, nil
++				}
++			}
++		}
++		return stdnet.DefaultResolver.LookupNetIP(rctx, "ip", host)
++	}
++	cfg.Logf = func(format string, args ...any) {
++		sev := log.Severity_Debug
++		if len(format) > 2 && format[1] == ' ' {
++			switch format[0] {
++			case 'E':
++				sev = log.Severity_Error
++			case 'W':
++				sev = log.Severity_Warning
++			case 'I':
++				sev = log.Severity_Info
++			}
++			format = format[2:]
++		}
++		log.Record(&log.GeneralMessage{
++			Severity: sev,
++			Content:  "[snowlink] " + fmt.Sprintf(format, args...),
++		})
++	}
++	c, err := slapi.NewClient(cfg)
++	if err != nil {
++		return nil, err
++	}
++	return &Handler{
++		policyManager: pm,
++		client:        c,
++	}, nil
++}
++
++func (h *Handler) warm() {
++	h.warmOnce.Do(func() {
++		go func() {
++			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
++			defer cancel()
++			_ = h.client.Start(ctx)
++		}()
++	})
++}
++
++// Close shuts down the underlying snowlink client.
++func (h *Handler) Close() error {
++	if h.client != nil {
++		return h.client.Close()
++	}
++	return nil
++}
++
++// Process implements proxy.Outbound.
++func (h *Handler) Process(ctx context.Context, link *transport.Link, _ internet.Dialer) error {
++	outbounds := session.OutboundsFromContext(ctx)
++	if len(outbounds) == 0 {
++		return errors.New("snowlink: missing outbound context")
++	}
++	ob := outbounds[len(outbounds)-1]
++	if !ob.Target.IsValid() {
++		return errors.New("snowlink: target not specified")
++	}
++	ob.Name = "snowlink"
++	h.warm()
++
++	var sessionPolicy policy.Session
++	if h.policyManager != nil {
++		sessionPolicy = h.policyManager.ForLevel(0)
++	} else {
++		sessionPolicy = policy.SessionDefault()
++	}
++
++	ctx, cancel := context.WithCancel(ctx)
++	defer cancel()
++	timer := signal.CancelAfterInactivity(ctx, cancel, sessionPolicy.Timeouts.ConnectionIdle)
++
++	var reader buf.Reader
++	var writer buf.Writer
++
++	switch ob.Target.Network {
++	case net.Network_TCP:
++		conn, err := h.client.DialTCP(ctx, ob.Target.NetAddr())
++		if err != nil {
++			return errors.New("snowlink: failed to dial TCP").Base(err)
++		}
++		defer conn.Close()
++		reader = buf.NewReader(conn)
++		writer = buf.NewWriter(conn)
++	case net.Network_UDP:
++		pc, err := h.client.ListenUDP(ctx)
++		if err != nil {
++			return errors.New("snowlink: failed to open UDP association").Base(err)
++		}
++		defer pc.Close()
++		bridge := &udpPacketBridge{
++			pc:      pc,
++			defDest: ob.Target.NetAddr(),
++		}
++		reader = bridge
++		writer = bridge
++	default:
++		return errors.New("snowlink: unsupported network ", ob.Target.Network)
++	}
++
++	requestFunc := func() error {
++		defer timer.SetTimeout(sessionPolicy.Timeouts.DownlinkOnly)
++		return buf.Copy(link.Reader, writer, buf.UpdateActivity(timer))
++	}
++	responseFunc := func() error {
++		defer timer.SetTimeout(sessionPolicy.Timeouts.UplinkOnly)
++		return buf.Copy(reader, link.Writer, buf.UpdateActivity(timer))
++	}
++
++	responseDonePost := task.OnSuccess(responseFunc, task.Close(link.Writer))
++	if err := task.Run(ctx, requestFunc, responseDonePost); err != nil {
++		common.Interrupt(link.Reader)
++		common.Interrupt(link.Writer)
++		return errors.New("snowlink: connection ends").Base(err)
++	}
++	return nil
++}
++
++type udpPacketBridge struct {
++	pc      slapi.UDPConn
++	defDest string
++}
++
++func (u *udpPacketBridge) ReadMultiBuffer() (buf.MultiBuffer, error) {
++	b := buf.New()
++	b.Resize(0, buf.Size)
++	n, from, err := u.pc.ReadFrom(b.Bytes())
++	if err != nil {
++		b.Release()
++		return nil, err
++	}
++	b.Resize(0, int32(n))
++	if ap, perr := netip.ParseAddrPort(from); perr == nil {
++		b.UDP = &net.Destination{
++			Address: net.IPAddress(ap.Addr().Unmap().AsSlice()),
++			Port:    net.Port(ap.Port()),
++			Network: net.Network_UDP,
++		}
++	}
++	return buf.MultiBuffer{b}, nil
++}
++
++func (u *udpPacketBridge) WriteMultiBuffer(mb buf.MultiBuffer) error {
++	for i, b := range mb {
++		target := u.defDest
++		if b.UDP != nil {
++			target = b.UDP.NetAddr()
++		}
++		if _, err := u.pc.WriteTo(b.Bytes(), target); err != nil {
++			buf.ReleaseMulti(mb[i:])
++			return err
++		}
++		b.Release()
++	}
++	return nil
++}
++
++func init() {
++	common.Must(common.RegisterConfig((*ClientConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
++		cc := config.(*ClientConfig)
++		var opts Options
++		if err := json.Unmarshal([]byte(cc.GetConfigJson()), &opts); err != nil {
++			return nil, errors.New("snowlink: bad config json").Base(err)
++		}
++		cfg, err := BuildConfig(opts)
++		if err != nil {
++			return nil, err
++		}
++		var pm policy.Manager
++		var dc dns.Client
++		if v := core.FromContext(ctx); v != nil {
++			if f := v.GetFeature(policy.ManagerType()); f != nil {
++				pm = f.(policy.Manager)
++			}
++			if f := v.GetFeature(dns.ClientType()); f != nil {
++				dc = f.(dns.Client)
++			}
++		}
++		return NewClient(ctx, cfg, pm, dc)
++	}))
++}
+diff --git a/proxy/snowlink/client_test.go b/proxy/snowlink/client_test.go
+new file mode 100644
+index 0000000..c0458a3
+--- /dev/null
++++ b/proxy/snowlink/client_test.go
+@@ -0,0 +1,168 @@
++package snowlink_test
++
++import (
++	"context"
++	"io"
++	stdnet "net"
++	"net/http"
++	"net/http/httptest"
++	"strconv"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/xtls/xray-core/common/buf"
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/serial"
++	"github.com/xtls/xray-core/common/session"
++	"github.com/xtls/xray-core/proxy/snowlink"
++	"github.com/xtls/xray-core/transport"
++	"github.com/xtls/xray-core/transport/pipe"
++
++	slapi "snowlink.local/api"
++	"snowlink.local/test/e2e"
++)
++
++func TestBuildConfig(t *testing.T) {
++	key := "q3V0000000000000000000000000000000000000000"
++	cfg, err := snowlink.BuildConfig(snowlink.Options{
++		Server: "[2001:db8::7]", Port: 443, UDPPorts: "443,20000-20100",
++		AltServers: []string{"[2001:db8::8]"}, Key: key, SNI: "www.example.com",
++		UDPMode: "udp", Split: true,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if cfg.Server != "2001:db8::7" || cfg.AltServers[0] != "2001:db8::8" {
++		t.Fatalf("v6 strip: %+v", cfg)
++	}
++	if len(cfg.UDPPorts) != 102 || cfg.UDPHopInterval != slapi.DefaultHopInterval {
++		t.Fatalf("udp range/hop: len=%d hop=%v", len(cfg.UDPPorts), cfg.UDPHopInterval)
++	}
++	if cfg.UDPMode != slapi.UDPForce {
++		t.Fatalf("expected UDPForce, got %v", cfg.UDPMode)
++	}
++
++	cfg2, err := snowlink.BuildConfig(snowlink.Options{
++		Server: "1.2.3.4", Port: 443, UDPPorts: "20000-20010", HopInterval: "0",
++		Key: key, SNI: "www.example.com", UDPMode: "tcp",
++	})
++	if err != nil || cfg2.UDPHopInterval != 0 || cfg2.UDPMode != slapi.UDPOff {
++		t.Fatalf("hop=0 / tcp: %+v err=%v", cfg2, err)
++	}
++
++	// Verify TypedMessage round-trip via protobuf reflection
++	tm := serial.ToTypedMessage(&snowlink.ClientConfig{ConfigJson: `{"server":"a"}`})
++	msg, err := tm.GetInstance()
++	if err != nil {
++		t.Fatalf("TypedMessage round-trip: %v", err)
++	}
++	if msg.(*snowlink.ClientConfig).GetConfigJson() != `{"server":"a"}` {
++		t.Fatalf("unexpected json %q", msg.(*snowlink.ClientConfig).GetConfigJson())
++	}
++
++	for _, bad := range []snowlink.Options{
++		{Server: "a", Port: 1, Key: key, SNI: "s", UDPMode: "bogus"},
++		{Server: "a", Port: 1, Key: key, SNI: "s", CertPin: "bad"},
++		{Server: "1.2.3.4", Port: 1, Key: key}, // IP without SNI
++		{Server: "a", Port: 1, Key: "short", SNI: "s"},
++		{Server: "a", Key: key, SNI: "s"},
++	} {
++		if _, err := snowlink.BuildConfig(bad); err == nil {
++			t.Errorf("expected error for %+v", bad)
++		}
++	}
++}
++
++func TestEndToEnd(t *testing.T) {
++	env := e2e.StartEnv(t, true)
++	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		io.WriteString(w, "xray-snowlink-http-ok")
++	}))
++	defer httpSrv.Close()
++	httpHost, httpPortStr, _ := stdnet.SplitHostPort(httpSrv.Listener.Addr().String())
++	httpPort, _ := strconv.Atoi(httpPortStr)
++
++	udpHost, udpPortStr, _ := stdnet.SplitHostPort(env.UDPEcho)
++	udpEchoPort, _ := strconv.Atoi(udpPortStr)
++
++	host, tpStr, _ := stdnet.SplitHostPort(env.TCPAddr)
++	tp, _ := strconv.Atoi(tpStr)
++	_, upStr, _ := stdnet.SplitHostPort(env.UDPAddr)
++
++	for _, mode := range []string{"off", "auto", "force"} {
++		t.Run("udpmode_"+mode, func(t *testing.T) {
++			cfg, err := snowlink.BuildConfig(snowlink.Options{
++				Server: host, Port: tp, UDPPorts: upStr,
++				Key: env.Key, SNI: "www.example.com", CertPin: env.Pin, UDPMode: mode,
++			})
++			if err != nil {
++				t.Fatal(err)
++			}
++			h, err := snowlink.NewClient(context.Background(), cfg, nil, nil)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer h.Close()
++
++			// 1) TCP HTTP via Process
++			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
++			defer cancel()
++			upR, upW := pipe.New()
++			downR, downW := pipe.New()
++			link := &transport.Link{Reader: upR, Writer: downW}
++			obCtx := session.ContextWithOutbounds(ctx, []*session.Outbound{{
++				Target: net.TCPDestination(net.ParseAddress(httpHost), net.Port(httpPort)),
++			}})
++			errCh := make(chan error, 1)
++			go func() { errCh <- h.Process(obCtx, link, nil) }()
++
++			req := "GET / HTTP/1.1\r\nHost: " + httpSrv.Listener.Addr().String() + "\r\nConnection: close\r\n\r\n"
++			b := buf.New()
++			b.Write([]byte(req))
++			upW.WriteMultiBuffer(buf.MultiBuffer{b})
++			upW.Close()
++
++			var resp strings.Builder
++			for {
++				mb, err := downR.ReadMultiBuffer()
++				for _, bb := range mb {
++					resp.Write(bb.Bytes())
++					bb.Release()
++				}
++				if err != nil {
++					break
++				}
++			}
++			if !strings.Contains(resp.String(), "xray-snowlink-http-ok") {
++				t.Fatalf("http (%s): got %q", mode, resp.String())
++			}
++
++			// 2) UDP echo via Process
++			uUpR, uUpW := pipe.New()
++			uDownR, uDownW := pipe.New()
++			uLink := &transport.Link{Reader: uUpR, Writer: uDownW}
++			uCtx, uCancel := context.WithTimeout(context.Background(), 15*time.Second)
++			defer uCancel()
++			uObCtx := session.ContextWithOutbounds(uCtx, []*session.Outbound{{
++				Target: net.UDPDestination(net.ParseAddress(udpHost), net.Port(udpEchoPort)),
++			}})
++			go func() { _ = h.Process(uObCtx, uLink, nil) }()
++
++			ub := buf.New()
++			ub.Write([]byte("xray-ping-" + mode))
++			uUpW.WriteMultiBuffer(buf.MultiBuffer{ub})
++
++			mb, err := uDownR.ReadMultiBuffer()
++			if err != nil || len(mb) == 0 {
++				t.Fatalf("udp (%s) read err: %v", mode, err)
++			}
++			got := string(mb[0].Bytes())
++			buf.ReleaseMulti(mb)
++			uCancel()
++			if got != "xray-ping-"+mode {
++				t.Fatalf("udp (%s) mismatch: got %q", mode, got)
++			}
++		})
++	}
++}
+diff --git a/proxy/snowlink/config.go b/proxy/snowlink/config.go
+new file mode 100644
+index 0000000..b7f4da4
+--- /dev/null
++++ b/proxy/snowlink/config.go
+@@ -0,0 +1,115 @@
++package snowlink
++
++import (
++	"reflect"
++	"sync"
++
++	"google.golang.org/protobuf/proto"
++	"google.golang.org/protobuf/reflect/protoreflect"
++	"google.golang.org/protobuf/runtime/protoimpl"
++	"google.golang.org/protobuf/types/descriptorpb"
++)
++
++// ClientConfig is the protobuf carrier for snowlink outbound settings in Xray-core.
++type ClientConfig struct {
++	state         protoimpl.MessageState `protogen:"open.v1"`
++	ConfigJson    string                 `protobuf:"bytes,1,opt,name=config_json,json=configJson,proto3" json:"config_json,omitempty"`
++	unknownFields protoimpl.UnknownFields
++	sizeCache     protoimpl.SizeCache
++}
++
++func (x *ClientConfig) Reset() {
++	*x = ClientConfig{}
++	mi := &file_proxy_snowlink_config_proto_msgTypes[0]
++	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
++	ms.StoreMessageInfo(mi)
++}
++
++func (x *ClientConfig) String() string {
++	return protoimpl.X.MessageStringOf(x)
++}
++
++func (*ClientConfig) ProtoMessage() {}
++
++func (x *ClientConfig) ProtoReflect() protoreflect.Message {
++	mi := &file_proxy_snowlink_config_proto_msgTypes[0]
++	if x != nil {
++		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
++		if ms.LoadMessageInfo() == nil {
++			ms.StoreMessageInfo(mi)
++		}
++		return ms
++	}
++	return mi.MessageOf(x)
++}
++
++func (x *ClientConfig) GetConfigJson() string {
++	if x != nil {
++		return x.ConfigJson
++	}
++	return ""
++}
++
++var File_proxy_snowlink_config_proto protoreflect.FileDescriptor
++
++var (
++	file_proxy_snowlink_config_proto_initOnce sync.Once
++	file_proxy_snowlink_config_proto_msgTypes = make([]protoimpl.MessageInfo, 1)
++	file_proxy_snowlink_config_proto_goTypes  = []any{(*ClientConfig)(nil)}
++	file_proxy_snowlink_config_proto_depIdxs  = []int32{0, 0, 0, 0, 0}
++)
++
++func init() {
++	file_proxy_snowlink_config_proto_initOnce.Do(func() {
++		name := "proxy/snowlink/config.proto"
++		pkg := "xray.proxy.snowlink"
++		syntax := "proto3"
++		msgName := "ClientConfig"
++		fieldName := "config_json"
++		jsonName := "configJson"
++		fieldNum := int32(1)
++		label := descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL
++		ft := descriptorpb.FieldDescriptorProto_TYPE_STRING
++		goPkg := "github.com/xtls/xray-core/proxy/snowlink"
++
++		fdp := &descriptorpb.FileDescriptorProto{
++			Name:    &name,
++			Package: &pkg,
++			Syntax:  &syntax,
++			Options: &descriptorpb.FileOptions{GoPackage: &goPkg},
++			MessageType: []*descriptorpb.DescriptorProto{
++				{
++					Name: &msgName,
++					Field: []*descriptorpb.FieldDescriptorProto{
++						{
++							Name:     &fieldName,
++							Number:   &fieldNum,
++							Label:    &label,
++							Type:     &ft,
++							JsonName: &jsonName,
++						},
++					},
++				},
++			},
++		}
++		raw, err := proto.Marshal(fdp)
++		if err != nil {
++			panic(err)
++		}
++		type x struct{}
++		out := protoimpl.TypeBuilder{
++			File: protoimpl.DescBuilder{
++				GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
++				RawDescriptor: raw,
++				NumEnums:      0,
++				NumMessages:   1,
++				NumExtensions: 0,
++				NumServices:   0,
++			},
++			GoTypes:           file_proxy_snowlink_config_proto_goTypes,
++			DependencyIndexes: file_proxy_snowlink_config_proto_depIdxs,
++			MessageInfos:      file_proxy_snowlink_config_proto_msgTypes,
++		}.Build()
++		File_proxy_snowlink_config_proto = out.File
++	})
++}
+-- 
+2.55.0.windows.3
+

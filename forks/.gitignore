@@ -1,0 +1,4 @@
+# upstream clones are re-created by fetch.sh; only patches, scripts and docs are tracked
+*/src/
+*/build/
+dist/

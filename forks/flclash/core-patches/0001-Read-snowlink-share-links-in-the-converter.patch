@@ -1,0 +1,122 @@
+From d80058fef3e48f5c7d414eff81b7a622be9be66e Mon Sep 17 00:00:00 2001
+From: snowlink <snowlink@localhost>
+Date: Sun, 29 Nov 2026 12:20:16 +0000
+Subject: [PATCH] Read snowlink:// share links in the converter
+
+common/convert turns each snowlink:// line into type: snowlink with the
+whole link kept as uri, after snowlink.local/api.ParseURI accepts it, so the
+outbound parses every parameter itself. Name: the fragment, else
+"Snowlink host:port".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ common/convert/converter.go     |  5 ++++
+ common/convert/snowlink.go      | 41 +++++++++++++++++++++++++++++++++
+ common/convert/snowlink_test.go | 31 +++++++++++++++++++++++++
+ 3 files changed, 77 insertions(+)
+ create mode 100644 common/convert/snowlink.go
+ create mode 100644 common/convert/snowlink_test.go
+
+diff --git a/common/convert/converter.go b/common/convert/converter.go
+index 3861c790..62dfa1a5 100644
+--- a/common/convert/converter.go
++++ b/common/convert/converter.go
+@@ -714,6 +714,11 @@ func ConvertsV2Ray(buf []byte) ([]map[string]any, error) {
+ 
+ 				proxies = append(proxies, mieru)
+ 			}
++
++		case "snowlink":
++			if proxy := snowlinkProxy(line, names); proxy != nil {
++				proxies = append(proxies, proxy)
++			}
+ 		}
+ 	}
+ 
+diff --git a/common/convert/snowlink.go b/common/convert/snowlink.go
+new file mode 100644
+index 00000000..88636b24
+--- /dev/null
++++ b/common/convert/snowlink.go
+@@ -0,0 +1,41 @@
++package convert
++
++import (
++	"net"
++	"net/url"
++	"strconv"
++	"strings"
++
++	slapi "snowlink.local/api"
++)
++
++// snowlinkProxy keeps the whole link as `uri`, so the outbound reads it with
++// the core's own parser and every query parameter survives unchanged.
++func snowlinkProxy(line string, names map[string]int) map[string]any {
++	link := strings.TrimSpace(line)
++	if i := strings.Index(link, "://"); i > 0 {
++		link = "snowlink" + link[i:]
++	}
++	cfg, err := slapi.ParseURI(link)
++	if err != nil {
++		return nil
++	}
++	u, err := url.Parse(link)
++	if err != nil {
++		return nil
++	}
++	name := u.Fragment
++	if name == "" {
++		port := u.Port()
++		if port == "" && len(cfg.Ports) > 0 {
++			port = strconv.Itoa(cfg.Ports[0])
++		}
++		name = "Snowlink " + net.JoinHostPort(cfg.Server, port)
++	}
++	return map[string]any{
++		"name": uniqueName(names, name),
++		"type": "snowlink",
++		"uri":  link,
++		"udp":  true,
++	}
++}
+diff --git a/common/convert/snowlink_test.go b/common/convert/snowlink_test.go
+new file mode 100644
+index 00000000..9b74d0d1
+--- /dev/null
++++ b/common/convert/snowlink_test.go
+@@ -0,0 +1,31 @@
++package convert_test
++
++import (
++	"encoding/base64"
++	"strings"
++	"testing"
++
++	"github.com/metacubex/mihomo/adapter"
++	. "github.com/metacubex/mihomo/common/convert"
++
++	"github.com/stretchr/testify/assert"
++)
++
++func TestConvertsV2Ray_snowlink(t *testing.T) {
++	key := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
++	full := "snowlink://" + key + "@203.0.113.7:443?ports=443,8443&udp=8443&sni=www.example.com&pin=" + key + "&split=1#home%20vps"
++	bare := "SNOWLINK://" + key + "@[2001:db8::7]:8443?sni=www.example.com"
++
++	proxies, err := ConvertsV2Ray([]byte(full + "\n" + bare + "\nsnowlink://nokey.example.com:443\n"))
++	assert.Nil(t, err)
++	assert.Len(t, proxies, 2)
++
++	assert.Equal(t, map[string]any{"name": "home vps", "type": "snowlink", "uri": full, "udp": true}, proxies[0])
++	assert.Equal(t, "Snowlink [2001:db8::7]:8443", proxies[1]["name"])
++	assert.True(t, strings.HasPrefix(proxies[1]["uri"].(string), "snowlink://"))
++
++	for _, mapping := range proxies {
++		_, err := adapter.ParseProxy(mapping)
++		assert.Nil(t, err)
++	}
++}
+-- 
+2.55.0.windows.3
+

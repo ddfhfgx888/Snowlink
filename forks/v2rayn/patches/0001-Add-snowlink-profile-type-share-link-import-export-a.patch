@@ -1,0 +1,965 @@
+From d2c0fb620195d7755da2d3bd8d27b83df2e7baf3 Mon Sep 17 00:00:00 2001
+From: snowlink <snowlink@localhost>
+Date: Sat, 14 Nov 2026 06:10:57 +0000
+Subject: [PATCH] Add snowlink profile type, share-link import/export and
+ sing-box outbound generation
+
+Compiled and tested with .NET SDK 10 (ServiceLib.Tests 277 passed). No editor
+window yet: add via clipboard/subscription import of snowlink:// links.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../Singbox/CoreConfigSingboxServiceTests.cs  |  82 +++++++
+ .../ServiceLib.Tests/Fmt/FmtHandlerTests.cs   |  15 ++
+ .../ServiceLib.Tests/Fmt/SnowlinkFmtTests.cs  |  73 +++++++
+ v2rayN/ServiceLib/Enums/EConfigType.cs        |   1 +
+ v2rayN/ServiceLib/Global.cs                   |   5 +-
+ v2rayN/ServiceLib/Handler/ConfigHandler.cs    |  26 +++
+ .../ServiceLib/Handler/CoreConfigHandler.cs   |  32 +++
+ v2rayN/ServiceLib/Handler/Fmt/FmtHandler.cs   |   5 +
+ v2rayN/ServiceLib/Handler/Fmt/SnowlinkFmt.cs  | 201 ++++++++++++++++++
+ .../Models/CoreConfigs/SingboxConfig.cs       |   1 +
+ .../Models/CoreConfigs/V2rayConfig.cs         |   2 +
+ .../Models/Entities/ProtocolExtraItem.cs      |   5 +
+ .../Singbox/SingboxOutboundService.cs         |  14 ++
+ .../CoreConfig/V2ray/V2rayOutboundService.cs  |   9 +
+ .../ViewModels/AddServerViewModel.cs          |  55 +++++
+ .../ViewModels/MainWindowViewModel.cs         |   5 +
+ v2rayN/v2rayN/Views/AddServerWindow.xaml      |  63 ++++++
+ v2rayN/v2rayN/Views/AddServerWindow.xaml.cs   |  27 +++
+ v2rayN/v2rayN/Views/MainWindow.xaml           |   4 +
+ v2rayN/v2rayN/Views/MainWindow.xaml.cs        |   1 +
+ 20 files changed, 625 insertions(+), 1 deletion(-)
+ create mode 100644 v2rayN/ServiceLib.Tests/Fmt/SnowlinkFmtTests.cs
+ create mode 100644 v2rayN/ServiceLib/Handler/Fmt/SnowlinkFmt.cs
+
+diff --git a/v2rayN/ServiceLib.Tests/CoreConfig/Singbox/CoreConfigSingboxServiceTests.cs b/v2rayN/ServiceLib.Tests/CoreConfig/Singbox/CoreConfigSingboxServiceTests.cs
+index 2eafa963..050435e1 100644
+--- a/v2rayN/ServiceLib.Tests/CoreConfig/Singbox/CoreConfigSingboxServiceTests.cs
++++ b/v2rayN/ServiceLib.Tests/CoreConfig/Singbox/CoreConfigSingboxServiceTests.cs
+@@ -14,6 +14,11 @@ public class CoreConfigSingboxServiceTests
+ 
+         await result.Success.Should().BeTrue().Because($"ret msg: {result.Msg}");
+         await result.Data.Should().NotBeNull();
++        var dumpDir = Environment.GetEnvironmentVariable("SNOWLINK_DUMP_DIR");
++        if (!string.IsNullOrEmpty(dumpDir))
++        {
++            File.WriteAllText(Path.Combine(dumpDir, "normal-socks.json"), result.Data!.ToString());
++        }
+ 
+         var singboxConfig = JsonUtils.Deserialize<SingboxConfig>(result.Data!.ToString());
+         await singboxConfig.Should().NotBeNull();
+@@ -21,6 +26,83 @@ public class CoreConfigSingboxServiceTests
+         await singboxConfig.inbounds.Should().Contain(i => i.type == nameof(EInboundProtocol.mixed));
+     }
+ 
++    [Test]
++    public async Task GenerateClientConfigContent_SnowlinkNode_ShouldEmitUriOutboundWithoutTls()
++    {
++        var config = CoreConfigTestFactory.CreateConfig(ECoreType.sing_box);
++        CoreConfigTestFactory.BindAppManagerConfig(config);
++        var node = CoreConfigTestFactory.CreateSocksNode(ECoreType.sing_box);
++        node.ConfigType = EConfigType.Snowlink;
++        node.Address = "snow.example";
++        node.Port = 443;
++        node.Password = "KEY";
++        node.Username = string.Empty;
++        node.StreamSecurity = Global.StreamSecurity; // must not leak a tls block into the outbound
++        node.SetProtocolExtra(node.GetProtocolExtra() with { SnowlinkQuery = "ports=443,8443&pin=P" });
++        var context = CoreConfigTestFactory.CreateContext(config, node, ECoreType.sing_box);
++
++        var result = new CoreConfigSingboxService(context).GenerateClientConfigContent();
++
++        await result.Success.Should().BeTrue().Because($"ret msg: {result.Msg}");
++        var json = result.Data!.ToString();
++        await json.Should().Contain("\"type\": \"snowlink\"");
++        await json.Should().Contain("snowlink://KEY@snow.example:443?ports=443,8443&pin=P");
++        var cfg = JsonUtils.Deserialize<SingboxConfig>(json)!;
++        var ob = cfg.outbounds.First(o => o.tag == Global.ProxyTag);
++        await (ob.tls == null).Should().BeTrue();
++    }
++
++    private static (string Json, SingboxConfig Cfg) GenerateSnowlink(string address, string? sni, bool tun = false)
++    {
++        var config = CoreConfigTestFactory.CreateConfig(ECoreType.sing_box);
++        CoreConfigTestFactory.BindAppManagerConfig(config);
++        var node = CoreConfigTestFactory.CreateSocksNode(ECoreType.sing_box);
++        node.ConfigType = EConfigType.Snowlink;
++        node.Address = address;
++        node.Port = 443;
++        node.Password = "KEY";
++        node.Username = string.Empty;
++        node.Sni = sni ?? string.Empty;
++        node.StreamSecurity = string.Empty;
++        node.SetProtocolExtra(node.GetProtocolExtra() with { SnowlinkQuery = "ports=443,8443&pin=P" });
++        var context = CoreConfigTestFactory.CreateContext(config, node, ECoreType.sing_box) with { IsTunEnabled = tun };
++        var result = new CoreConfigSingboxService(context).GenerateClientConfigContent();
++        if (!result.Success)
++        {
++            throw new InvalidOperationException(result.Msg);
++        }
++        var json = result.Data!.ToString();
++        var dir = Environment.GetEnvironmentVariable("SNOWLINK_DUMP_DIR");
++        if (!string.IsNullOrEmpty(dir))
++        {
++            File.WriteAllText(Path.Combine(dir, $"snowlink-{(address.Contains(':') ? "v6" : Utils.IsIpAddress(address) ? "v4" : "domain")}{(tun ? "-tun" : string.Empty)}.json"), json);
++        }
++        return (json, JsonUtils.Deserialize<SingboxConfig>(json)!);
++    }
++
++    [Test]
++    [Arguments("snow.example", null, false)]
++    [Arguments("snow.example", null, true)]
++    [Arguments("203.0.113.7", "snow.example", false)]
++    [Arguments("2001:db8::7", "snow.example", false)]
++    public async Task GenerateClientConfigContent_SnowlinkServer_ShouldResolveWithDirectResolverAndKeepSni(string address, string? sni, bool tun)
++    {
++        var (json, cfg) = GenerateSnowlink(address, sni, tun);
++
++        // the outbound itself must not carry a resolver that routes back into the proxy,
++        // and the config needs a default domain resolver that is not the proxy DNS
++        await (cfg.route.default_domain_resolver != null).Should().BeTrue();
++        var resolverTag = cfg.route.default_domain_resolver!.server;
++        var resolver = cfg.dns.servers.FirstOrDefault(s => s.tag == resolverTag);
++        await (resolver != null).Should().BeTrue().Because($"default_domain_resolver {resolverTag} must be a defined DNS server");
++        await (resolver!.detour == null || resolver.detour == Global.DirectTag).Should().BeTrue()
++            .Because("the resolver for the proxy server name must not use the proxy detour");
++
++        var host = address.Contains(':') ? $"[{address}]" : address;
++        var expectUri = $"snowlink://KEY@{host}:443?ports=443,8443&pin=P" + (sni == null ? string.Empty : "&sni=" + sni);
++        await json.Should().Contain(expectUri);
++    }
++
+     [Test]
+     public async Task GenerateClientConfigContent_TunWithLoopbackPreSocks_ShouldKeepMixedInbound()
+     {
+diff --git a/v2rayN/ServiceLib.Tests/Fmt/FmtHandlerTests.cs b/v2rayN/ServiceLib.Tests/Fmt/FmtHandlerTests.cs
+index 29a5d574..09db5a35 100644
+--- a/v2rayN/ServiceLib.Tests/Fmt/FmtHandlerTests.cs
++++ b/v2rayN/ServiceLib.Tests/Fmt/FmtHandlerTests.cs
+@@ -18,6 +18,7 @@ public class FmtHandlerTests
+         [EConfigType.TUIC] = CreateTuicProfile,
+         [EConfigType.WireGuard] = CreateWireguardProfile,
+         [EConfigType.Anytls] = CreateAnytlsProfile,
++        [EConfigType.Snowlink] = CreateSnowlinkProfile,
+         [EConfigType.Naive] = () => CreateNaiveProfile(false),
+     };
+ 
+@@ -465,6 +466,20 @@ public class FmtHandlerTests
+         return item;
+     }
+ 
++    private static ProfileItem CreateSnowlinkProfile()
++    {
++        var item = new ProfileItem
++        {
++            ConfigType = EConfigType.Snowlink,
++            Remarks = "snowlink demo",
++            Address = "snow.example",
++            Port = 8443,
++            Password = "q3V0000000000000000000000000000000000000000",
++        };
++        item.SetProtocolExtra(item.GetProtocolExtra() with { SnowlinkQuery = "ports=443,8443&udp=8443&sni=snow.example" });
++        return item;
++    }
++
+     private static ProfileItem CreateAnytlsProfile()
+     {
+         var item = new ProfileItem
+diff --git a/v2rayN/ServiceLib.Tests/Fmt/SnowlinkFmtTests.cs b/v2rayN/ServiceLib.Tests/Fmt/SnowlinkFmtTests.cs
+new file mode 100644
+index 00000000..db9a9b15
+--- /dev/null
++++ b/v2rayN/ServiceLib.Tests/Fmt/SnowlinkFmtTests.cs
+@@ -0,0 +1,73 @@
++using ServiceLib.Enums;
++using ServiceLib.Handler;
++using ServiceLib.Handler.Fmt;
++using ServiceLib.Models;
++
++namespace ServiceLib.Tests.Fmt;
++
++public class SnowlinkFmtTests
++{
++    [Test]
++    public async Task RoundTrip_PreservesQueryAndFragment()
++    {
++        var uri = "snowlink://q3V0000000000000000000000000000000000000000@203.0.113.7:443?ports=443,8443&udp=443,20000-20100&hop=30s&sni=www.example.com&pin=47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU&udpmode=force&split=1#home";
++        var item = SnowlinkFmt.Resolve(uri, out _);
++        await Assert.That(item).IsNotNull();
++        await Assert.That(item!.ConfigType).IsEqualTo(EConfigType.Snowlink);
++        await Assert.That(item.Address).IsEqualTo("203.0.113.7");
++        await Assert.That(item.Port).IsEqualTo(443);
++        await Assert.That(item.Sni).IsEqualTo("www.example.com");
++        await Assert.That(item.Remarks).IsEqualTo("home");
++        await Assert.That(SnowlinkFmt.ToUri(item)).IsEqualTo(uri);
++    }
++
++    [Test]
++    public async Task ParseAndBuildQuery_NormalizesUdpModeAndPreservesUnknownParams()
++    {
++        var p = SnowlinkFmt.ParseQuery("ports=443,8443&udp=443,20000-20100&hop=20s&udpmode=udp&up=50&down=200&split=1&future=xyz");
++        await Assert.That(p.Ports).IsEqualTo("443,8443");
++        await Assert.That(p.UdpPorts).IsEqualTo("443,20000-20100");
++        await Assert.That(p.HopInterval).IsEqualTo("20s");
++        await Assert.That(p.UdpMode).IsEqualTo("force");
++        await Assert.That(p.UpMbps).IsEqualTo(50);
++        await Assert.That(p.DownMbps).IsEqualTo(200);
++        await Assert.That(p.Split).IsTrue();
++
++        var q = SnowlinkFmt.BuildQuery(p, "future=xyz");
++        await Assert.That(q).Contains("udpmode=force");
++        await Assert.That(q).Contains("udp=443,20000-20100");
++        await Assert.That(q).Contains("hop=20s");
++        await Assert.That(q).Contains("split=1");
++        await Assert.That(q).Contains("future=xyz");
++
++        var tcpMode = SnowlinkFmt.BuildQuery(p with { UdpMode = "tcp" });
++        await Assert.That(tcpMode).Contains("udpmode=off");
++
++        var autoMode = SnowlinkFmt.BuildQuery(p with { UdpMode = "auto" });
++        await Assert.That(autoMode).DoesNotContain("udpmode=");
++    }
++
++    [Test]
++    public async Task IPv6_RoundTripAndMihomoYamlGeneration()
++    {
++        var uri = "snowlink://q3V0000000000000000000000000000000000000000@[2001:db8::7]:443?sni=www.example.com&udpmode=off#v6node";
++        var item = SnowlinkFmt.Resolve(uri, out _);
++        await Assert.That(item).IsNotNull();
++        await Assert.That(item!.Address).IsEqualTo("2001:db8::7");
++        await Assert.That(SnowlinkFmt.ToUri(item)).IsEqualTo(uri);
++
++        var cfg = new Config();
++        var res = CoreConfigHandler.GenerateSnowlinkMihomoConfig(cfg, item);
++        await Assert.That(res.Success).IsTrue();
++        var yaml = res.Data?.ToString() ?? string.Empty;
++        await Assert.That(yaml).Contains("type: snowlink");
++        await Assert.That(yaml).Contains("[2001:db8::7]:443");
++    }
++
++    [Test]
++    public async Task RejectsUriWithoutKey()
++    {
++        var item = SnowlinkFmt.Resolve("snowlink://example.com:443", out _);
++        await Assert.That(item).IsNull();
++    }
++}
+diff --git a/v2rayN/ServiceLib/Enums/EConfigType.cs b/v2rayN/ServiceLib/Enums/EConfigType.cs
+index e1f8b436..f5ebb664 100644
+--- a/v2rayN/ServiceLib/Enums/EConfigType.cs
++++ b/v2rayN/ServiceLib/Enums/EConfigType.cs
+@@ -16,6 +16,7 @@ public enum EConfigType
+     Naive = 12,
+     Outbound = 13,
+     MASQUE = 14,
++    Snowlink = 15,
+     PolicyGroup = 101,
+     ProxyChain = 102,
+ }
+diff --git a/v2rayN/ServiceLib/Global.cs b/v2rayN/ServiceLib/Global.cs
+index 7b9c0623..4f4b4369 100644
+--- a/v2rayN/ServiceLib/Global.cs
++++ b/v2rayN/ServiceLib/Global.cs
+@@ -248,7 +248,8 @@ public class Global
+         { EConfigType.TUIC, "tuic://" },
+         { EConfigType.WireGuard, "wireguard://" },
+         { EConfigType.Anytls, "anytls://" },
+-        { EConfigType.Naive, "naive://" }
++        { EConfigType.Naive, "naive://" },
++        { EConfigType.Snowlink, "snowlink://" }
+     };
+ 
+     public static readonly Dictionary<EConfigType, string> ProtocolTypes = new()
+@@ -265,6 +266,7 @@ public class Global
+         { EConfigType.Anytls, "anytls" },
+         { EConfigType.Naive, "naive" },
+         { EConfigType.MASQUE, "masque" },
++        { EConfigType.Snowlink, "snowlink" },
+     };
+ 
+     public static readonly List<string> VmessSecurities =
+@@ -389,6 +391,7 @@ public class Global
+         EConfigType.Hysteria2,
+         EConfigType.TUIC,
+         EConfigType.Anytls,
++        EConfigType.Snowlink,
+         EConfigType.Naive,
+         EConfigType.WireGuard,
+         EConfigType.MASQUE,
+diff --git a/v2rayN/ServiceLib/Handler/ConfigHandler.cs b/v2rayN/ServiceLib/Handler/ConfigHandler.cs
+index b6c9ac2f..3ed626be 100644
+--- a/v2rayN/ServiceLib/Handler/ConfigHandler.cs
++++ b/v2rayN/ServiceLib/Handler/ConfigHandler.cs
+@@ -306,6 +306,7 @@ public static class ConfigHandler
+             EConfigType.TUIC => await AddTuicServer(config, item),
+             EConfigType.WireGuard => await AddWireguardServer(config, item),
+             EConfigType.Anytls => await AddAnytlsServer(config, item),
++            EConfigType.Snowlink => await AddSnowlinkServer(config, item),
+             EConfigType.Naive => await AddNaiveServer(config, item),
+             EConfigType.MASQUE => await AddMasqueServer(config, item),
+             _ => -1,
+@@ -1037,6 +1038,29 @@ public static class ConfigHandler
+         return 0;
+     }
+ 
++    /// <summary>
++    /// Add or edit a Snowlink server (sing-box core built with the snowlink outbound)
++    /// </summary>
++    public static async Task<int> AddSnowlinkServer(Config config, ProfileItem profileItem, bool toFile = true)
++    {
++        profileItem.ConfigType = EConfigType.Snowlink;
++        if (profileItem.CoreType is not (ECoreType.sing_box or ECoreType.Xray or ECoreType.mihomo))
++        {
++            profileItem.CoreType = ECoreType.sing_box;
++        }
++
++        profileItem.Address = profileItem.Address.TrimEx();
++        profileItem.Password = profileItem.Password.TrimEx();
++        profileItem.Network = string.Empty;
++        profileItem.StreamSecurity = string.Empty;
++        if (profileItem.Password.IsNullOrEmpty())
++        {
++            return -1;
++        }
++        await AddServerCommon(config, profileItem, toFile);
++        return 0;
++    }
++
+     /// <summary>
+     /// Add or edit a Naive server
+     /// Validates and processes Naive-specific settings
+@@ -1799,6 +1823,7 @@ public static class ConfigHandler
+                 EConfigType.TUIC => await AddTuicServer(config, profileItem, false),
+                 EConfigType.WireGuard => await AddWireguardServer(config, profileItem, false),
+                 EConfigType.Anytls => await AddAnytlsServer(config, profileItem, false),
++                EConfigType.Snowlink => await AddSnowlinkServer(config, profileItem, false),
+                 EConfigType.Naive => await AddNaiveServer(config, profileItem, false),
+                 EConfigType.MASQUE => await AddMasqueServer(config, profileItem, false),
+                 _ => -1,
+@@ -2122,6 +2147,7 @@ public static class ConfigHandler
+                     EConfigType.TUIC => await AddTuicServer(config, profileItem, false),
+                     EConfigType.WireGuard => await AddWireguardServer(config, profileItem, false),
+                     EConfigType.Anytls => await AddAnytlsServer(config, profileItem, false),
++                    EConfigType.Snowlink => await AddSnowlinkServer(config, profileItem, false),
+                     EConfigType.Naive => await AddNaiveServer(config, profileItem, false),
+                     EConfigType.PolicyGroup or EConfigType.ProxyChain => await AddServerCommon(config, profileItem, false),
+                     EConfigType.Outbound => await AddCustomOutboundServer(config, profileItem, true, false),
+diff --git a/v2rayN/ServiceLib/Handler/CoreConfigHandler.cs b/v2rayN/ServiceLib/Handler/CoreConfigHandler.cs
+index a68a9552..ca9a547d 100644
+--- a/v2rayN/ServiceLib/Handler/CoreConfigHandler.cs
++++ b/v2rayN/ServiceLib/Handler/CoreConfigHandler.cs
+@@ -21,6 +21,10 @@ public static class CoreConfigHandler
+                 _ => await GenerateClientCustomConfig(node, fileName)
+             };
+         }
++        else if (node.ConfigType == EConfigType.Snowlink && context.RunCoreType == ECoreType.mihomo)
++        {
++            result = GenerateSnowlinkMihomoConfig(config, node);
++        }
+         else if (context.RunCoreType == ECoreType.sing_box)
+         {
+             result = new CoreConfigSingboxService(context).GenerateClientConfigContent();
+@@ -41,6 +45,34 @@ public static class CoreConfigHandler
+         return result;
+     }
+ 
++    public static RetResult GenerateSnowlinkMihomoConfig(Config config, ProfileItem node)
++    {
++        var ret = new RetResult();
++        var uri = SnowlinkFmt.BuildCoreUri(node).Replace("\\", "\\\\").Replace("\"", "\\\"");
++        var port = AppManager.Instance.GetLocalPort(EInboundProtocol.socks);
++        var apiPort = AppManager.Instance.StatePort2;
++        var allowLan = config.Inbound?.FirstOrDefault()?.AllowLANConn == true ? "true" : "false";
++        var yaml =
++            $"mixed-port: {port}\n" +
++            $"allow-lan: {allowLan}\n" +
++            $"mode: global\n" +
++            $"log-level: warning\n" +
++            $"external-controller: {Global.Loopback}:{apiPort}\n" +
++            $"proxies:\n" +
++            $"  - name: proxy\n" +
++            $"    type: snowlink\n" +
++            $"    uri: \"{uri}\"\n" +
++            $"    udp: true\n" +
++            $"proxy-groups:\n" +
++            $"  - name: GLOBAL\n" +
++            $"    type: select\n" +
++            $"    proxies:\n" +
++            $"      - proxy\n";
++        ret.Success = true;
++        ret.Data = yaml;
++        return ret;
++    }
++
+     private static async Task<RetResult> GenerateClientCustomConfig(ProfileItem node, string? fileName)
+     {
+         var ret = new RetResult();
+diff --git a/v2rayN/ServiceLib/Handler/Fmt/FmtHandler.cs b/v2rayN/ServiceLib/Handler/Fmt/FmtHandler.cs
+index f2210464..0136f25f 100644
+--- a/v2rayN/ServiceLib/Handler/Fmt/FmtHandler.cs
++++ b/v2rayN/ServiceLib/Handler/Fmt/FmtHandler.cs
+@@ -19,6 +19,7 @@ public class FmtHandler
+                 EConfigType.TUIC => TuicFmt.ToUri(item),
+                 EConfigType.WireGuard => WireguardFmt.ToUri(item),
+                 EConfigType.Anytls => AnytlsFmt.ToUri(item),
++                EConfigType.Snowlink => SnowlinkFmt.ToUri(item),
+                 EConfigType.Naive => NaiveFmt.ToUri(item),
+                 _ => null,
+             };
+@@ -89,6 +90,10 @@ public class FmtHandler
+             {
+                 return AnytlsFmt.Resolve(str, out msg);
+             }
++            else if (str.StartsWith(Global.ProtocolShares[EConfigType.Snowlink]))
++            {
++                return SnowlinkFmt.Resolve(str, out msg);
++            }
+             else if (str.StartsWith(Global.ProtocolShares[EConfigType.Naive])
+                      || str.StartsWith(Global.NaiveHttpsProtocolShare)
+                      || str.StartsWith(Global.NaiveQuicProtocolShare))
+diff --git a/v2rayN/ServiceLib/Handler/Fmt/SnowlinkFmt.cs b/v2rayN/ServiceLib/Handler/Fmt/SnowlinkFmt.cs
+new file mode 100644
+index 00000000..e9f2ff49
+--- /dev/null
++++ b/v2rayN/ServiceLib/Handler/Fmt/SnowlinkFmt.cs
+@@ -0,0 +1,201 @@
++using System.Web;
++
++namespace ServiceLib.Handler.Fmt;
++
++public sealed record SnowlinkParams
++{
++    public string Ports { get; init; } = string.Empty;
++    public string UdpPorts { get; init; } = string.Empty;
++    public string HopInterval { get; init; } = string.Empty;
++    public string AltServers { get; init; } = string.Empty;
++    public string Sni { get; init; } = string.Empty;
++    public string QuicSni { get; init; } = string.Empty;
++    public string CertPin { get; init; } = string.Empty;
++    public string Fingerprint { get; init; } = string.Empty;
++    /// <summary>Canonical value: "auto" (default), "off" (TCP only), or "force" (UDP only).</summary>
++    public string UdpMode { get; init; } = "auto";
++    public int? UpMbps { get; init; }
++    public int? DownMbps { get; init; }
++    public bool Split { get; init; }
++}
++
++/// <summary>
++/// snowlink://&lt;key&gt;@&lt;host&gt;:&lt;port&gt;?ports=..&amp;udp=..&amp;sni=..#name
++/// The query is kept in ProtocolExtra.SnowlinkQuery (see snowlink API.md §3).
++/// </summary>
++public class SnowlinkFmt : BaseFmt
++{
++    public static readonly List<string> UdpModes = ["auto", "off", "force"];
++    public static readonly List<string> Fingerprints = ["chrome", "firefox", "safari", "edge", "ios", "random"];
++
++    public static string NormalizeUdpMode(string? mode)
++    {
++        return (mode ?? string.Empty).Trim().ToLowerInvariant() switch
++        {
++            "off" or "tcp" => "off",
++            "force" or "udp" or "on" => "force",
++            _ => "auto",
++        };
++    }
++
++    public static SnowlinkParams ParseQuery(string? query)
++    {
++        if (string.IsNullOrWhiteSpace(query))
++        {
++            return new SnowlinkParams();
++        }
++        var nvc = Utils.ParseQueryString(query.StartsWith('?') ? query : "?" + query);
++        int? up = int.TryParse(GetQueryValue(nvc, "up"), out var u) && u > 0 ? u : null;
++        int? down = int.TryParse(GetQueryValue(nvc, "down"), out var d) && d > 0 ? d : null;
++        return new SnowlinkParams
++        {
++            Ports = GetQueryValue(nvc, "ports"),
++            UdpPorts = GetQueryValue(nvc, "udp"),
++            HopInterval = GetQueryValue(nvc, "hop"),
++            AltServers = GetQueryValue(nvc, "alt"),
++            Sni = GetQueryValue(nvc, "sni"),
++            QuicSni = GetQueryValue(nvc, "qsni"),
++            CertPin = GetQueryValue(nvc, "pin"),
++            Fingerprint = GetQueryValue(nvc, "fp"),
++            UdpMode = NormalizeUdpMode(GetQueryValue(nvc, "udpmode")),
++            UpMbps = up,
++            DownMbps = down,
++            Split = GetQueryValue(nvc, "split") == "1",
++        };
++    }
++
++    public static string BuildQuery(SnowlinkParams p, string? existingQuery = null)
++    {
++        var pairs = new List<string>();
++        void Add(string k, string? v)
++        {
++            if (!string.IsNullOrWhiteSpace(v))
++            {
++                pairs.Add($"{k}={Uri.EscapeDataString(v.Trim())}");
++            }
++        }
++        // Keep ports/udp/alt unescaped for commas, colons, brackets, hyphens where safe for readability & compatibility.
++        void AddRaw(string k, string? v)
++        {
++            if (!string.IsNullOrWhiteSpace(v))
++            {
++                pairs.Add($"{k}={v.Trim()}");
++            }
++        }
++
++        AddRaw("ports", p.Ports);
++        AddRaw("udp", p.UdpPorts);
++        AddRaw("hop", p.HopInterval);
++        AddRaw("alt", p.AltServers);
++        Add("sni", p.Sni);
++        Add("qsni", p.QuicSni);
++        Add("pin", p.CertPin);
++        if (!string.IsNullOrWhiteSpace(p.Fingerprint) && !string.Equals(p.Fingerprint.Trim(), "chrome", StringComparison.OrdinalIgnoreCase))
++        {
++            Add("fp", p.Fingerprint);
++        }
++        var mode = NormalizeUdpMode(p.UdpMode);
++        if (mode != "auto")
++        {
++            // Always emit off / force (not tcp / udp) for backwards compatibility per API.md §2.1
++            pairs.Add($"udpmode={mode}");
++        }
++        if (p.UpMbps is > 0)
++        {
++            pairs.Add($"up={p.UpMbps.Value}");
++        }
++        if (p.DownMbps is > 0)
++        {
++            pairs.Add($"down={p.DownMbps.Value}");
++        }
++        if (p.Split)
++        {
++            pairs.Add("split=1");
++        }
++
++        // Preserve any unknown forward-compatible query params from existingQuery
++        if (!string.IsNullOrWhiteSpace(existingQuery))
++        {
++            var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
++            {
++                "ports", "udp", "hop", "alt", "sni", "qsni", "pin", "fp", "udpmode", "up", "down", "split", "cc"
++            };
++            var nvc = Utils.ParseQueryString(existingQuery.StartsWith('?') ? existingQuery : "?" + existingQuery);
++            foreach (var key in nvc.AllKeys)
++            {
++                if (string.IsNullOrEmpty(key) || known.Contains(key))
++                {
++                    continue;
++                }
++                var val = nvc[key];
++                if (!string.IsNullOrEmpty(val))
++                {
++                    pairs.Add($"{Uri.EscapeDataString(key)}={Uri.EscapeDataString(val)}");
++                }
++            }
++        }
++        return string.Join("&", pairs);
++    }
++
++    public static ProfileItem? Resolve(string str, out string msg)
++    {
++        msg = ResUI.ConfigurationFormatIncorrect;
++
++        var parsedUrl = Utils.TryUri(str);
++        if (parsedUrl == null || string.IsNullOrEmpty(parsedUrl.UserInfo))
++        {
++            return null;
++        }
++
++        var query = parsedUrl.Query.TrimStart('?');
++        ProfileItem item = new()
++        {
++            ConfigType = EConfigType.Snowlink,
++            CoreType = ECoreType.sing_box,
++            Remarks = parsedUrl.GetComponents(UriComponents.Fragment, UriFormat.Unescaped),
++            Address = parsedUrl.IdnHost.Trim('[', ']'),
++            Port = parsedUrl.Port == -1 ? 443 : parsedUrl.Port,
++            Password = Utils.UrlDecode(parsedUrl.UserInfo),
++        };
++        var p = ParseQuery(query);
++        if (p.Sni.IsNotEmpty())
++        {
++            item.Sni = p.Sni;
++        }
++        item.SetProtocolExtra(item.GetProtocolExtra() with
++        {
++            SnowlinkQuery = query,
++            Ports = p.Ports.NullIfEmpty(),
++            HopInterval = p.HopInterval.NullIfEmpty(),
++            UpMbps = p.UpMbps,
++            DownMbps = p.DownMbps,
++        });
++        return item;
++    }
++
++    public static string BuildCoreUri(ProfileItem item)
++    {
++        var q = item.GetProtocolExtra().SnowlinkQuery ?? string.Empty;
++        if (item.Sni.IsNotEmpty() && !q.Split('&').Any(kv => kv.StartsWith("sni=", StringComparison.OrdinalIgnoreCase)))
++        {
++            q = (q.IsNullOrEmpty() ? string.Empty : q + "&") + "sni=" + Utils.UrlEncode(item.Sni);
++        }
++        var addr = item.Address.Trim('[', ']');
++        var host = addr.Contains(':') ? $"[{addr}]" : addr;
++        return $"{Global.ProtocolShares[EConfigType.Snowlink]}{item.Password}@{host}:{item.Port}" + (q.IsNullOrEmpty() ? string.Empty : "?" + q);
++    }
++
++    public static string? ToUri(ProfileItem? item)
++    {
++        if (item == null)
++        {
++            return null;
++        }
++        var remark = string.Empty;
++        if (item.Remarks.IsNotEmpty())
++        {
++            remark = "#" + Utils.UrlEncode(item.Remarks);
++        }
++        return BuildCoreUri(item) + remark;
++    }
++}
+diff --git a/v2rayN/ServiceLib/Models/CoreConfigs/SingboxConfig.cs b/v2rayN/ServiceLib/Models/CoreConfigs/SingboxConfig.cs
+index 5bbd7b90..c3bcc37a 100644
+--- a/v2rayN/ServiceLib/Models/CoreConfigs/SingboxConfig.cs
++++ b/v2rayN/ServiceLib/Models/CoreConfigs/SingboxConfig.cs
+@@ -128,6 +128,7 @@ public class User4Sbox
+ public class Outbound4Sbox : BaseServer4Sbox
+ {
+     public List<string>? server_ports { get; set; }
++    public string? uri { get; set; }
+     public string? uuid { get; set; }
+     public string? security { get; set; }
+     public int? alter_id { get; set; }
+diff --git a/v2rayN/ServiceLib/Models/CoreConfigs/V2rayConfig.cs b/v2rayN/ServiceLib/Models/CoreConfigs/V2rayConfig.cs
+index 6b2c65ac..94cbe55b 100644
+--- a/v2rayN/ServiceLib/Models/CoreConfigs/V2rayConfig.cs
++++ b/v2rayN/ServiceLib/Models/CoreConfigs/V2rayConfig.cs
+@@ -154,6 +154,8 @@ public class Outboundsettings4Ray
+ 
+     public int? workers { get; set; }
+ 
++    public string? uri { get; set; }
++
+     public int? version { get; set; }
+ 
+     public List<string>? remoteDNS { get; set; }
+diff --git a/v2rayN/ServiceLib/Models/Entities/ProtocolExtraItem.cs b/v2rayN/ServiceLib/Models/Entities/ProtocolExtraItem.cs
+index a149c2a4..1b204cff 100644
+--- a/v2rayN/ServiceLib/Models/Entities/ProtocolExtraItem.cs
++++ b/v2rayN/ServiceLib/Models/Entities/ProtocolExtraItem.cs
+@@ -5,6 +5,11 @@ public record ProtocolExtraItem
+     public bool? Uot { get; init; }
+     public string? CongestionControl { get; init; }
+ 
++    // snowlink: raw query string of the snowlink:// share link
++    // (ports, udp, alt, sni, qsni, fp, udpmode, cc, up, down), kept verbatim so
++    // new link parameters survive a round trip.
++    public string? SnowlinkQuery { get; init; }
++
+     // http outbound
+     public string? HttpHeaders { get; init; }
+ 
+diff --git a/v2rayN/ServiceLib/Services/CoreConfig/Singbox/SingboxOutboundService.cs b/v2rayN/ServiceLib/Services/CoreConfig/Singbox/SingboxOutboundService.cs
+index 455e0e18..cedfa425 100644
+--- a/v2rayN/ServiceLib/Services/CoreConfig/Singbox/SingboxOutboundService.cs
++++ b/v2rayN/ServiceLib/Services/CoreConfig/Singbox/SingboxOutboundService.cs
+@@ -317,6 +317,20 @@ public partial class CoreConfigSingboxService
+                         outbound.password = _node.Password;
+                         break;
+                     }
++                case EConfigType.Snowlink:
++                    {
++                        // snowlink carries its own TLS camouflage; the share link is passed through as-is.
++                        var q = protocolExtra.SnowlinkQuery ?? string.Empty;
++                        // An IP address cannot be the certificate name: carry the profile SNI explicitly.
++                        if (_node.Sni.IsNotEmpty() && !q.Split('&').Any(kv => kv.StartsWith("sni=", StringComparison.Ordinal)))
++                        {
++                            q = (q.IsNullOrEmpty() ? string.Empty : q + "&") + "sni=" + Utils.UrlEncode(_node.Sni);
++                        }
++                        var host = _node.Address.Contains(':') ? $"[{_node.Address}]" : _node.Address;
++                        outbound.uri = $"snowlink://{_node.Password}@{host}:{_node.Port}" + (q.IsNullOrEmpty() ? string.Empty : "?" + q);
++                        // The server name is resolved by snowbox with route.default_domain_resolver (direct DNS), never through this outbound.
++                        return;
++                    }
+                 case EConfigType.Naive:
+                     {
+                         outbound.username = _node.Username;
+diff --git a/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs b/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs
+index 47f9ce0c..8dfd57d1 100644
+--- a/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs
++++ b/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs
+@@ -188,6 +188,15 @@ public partial class CoreConfigV2rayService
+                         outboundSettings.port = _node.Port;
+                         break;
+                     }
++                case EConfigType.Snowlink:
++                    {
++                        outbound.protocol = Global.ProtocolTypes[EConfigType.Snowlink];
++                        outbound.settings = new Outboundsettings4Ray
++                        {
++                            uri = SnowlinkFmt.BuildCoreUri(_node),
++                        };
++                        return;
++                    }
+                 case EConfigType.WireGuard:
+                     {
+                         var address = _node.Address;
+diff --git a/v2rayN/ServiceLib/ViewModels/AddServerViewModel.cs b/v2rayN/ServiceLib/ViewModels/AddServerViewModel.cs
+index 76965f5a..3f0fbc6d 100644
+--- a/v2rayN/ServiceLib/ViewModels/AddServerViewModel.cs
++++ b/v2rayN/ServiceLib/ViewModels/AddServerViewModel.cs
+@@ -112,6 +112,27 @@ public partial class AddServerViewModel : MyReactiveObject, ICloseable
+     [Reactive]
+     public partial string WarpAddress { get; set; }
+ 
++    [Reactive]
++    public partial string SnowlinkUdpPorts { get; set; }
++
++    [Reactive]
++    public partial string SnowlinkAltServers { get; set; }
++
++    [Reactive]
++    public partial string SnowlinkQuicSni { get; set; }
++
++    [Reactive]
++    public partial string SnowlinkCertPin { get; set; }
++
++    [Reactive]
++    public partial string SnowlinkFingerprint { get; set; }
++
++    [Reactive]
++    public partial string SnowlinkUdpMode { get; set; }
++
++    [Reactive]
++    public partial bool SnowlinkSplit { get; set; }
++
+     [Reactive]
+     public partial string Network { get; set; }
+ 
+@@ -413,6 +434,23 @@ public partial class AddServerViewModel : MyReactiveObject, ICloseable
+         WarpPrivateKey = protocolExtra.WarpPrivateKey ?? string.Empty;
+         WarpAddress = protocolExtra.WarpAddress ?? string.Empty;
+ 
++        var slp = SnowlinkFmt.ParseQuery(protocolExtra.SnowlinkQuery);
++        if (SelectedSource?.ConfigType == EConfigType.Snowlink)
++        {
++            if (Ports.IsNullOrEmpty() && slp.Ports.IsNotEmpty()) Ports = slp.Ports;
++            if (HopInterval.IsNullOrEmpty() && slp.HopInterval.IsNotEmpty()) HopInterval = slp.HopInterval;
++            if (UpMbps == null && slp.UpMbps != null) UpMbps = slp.UpMbps;
++            if (DownMbps == null && slp.DownMbps != null) DownMbps = slp.DownMbps;
++            if (SelectedSource.Sni.IsNullOrEmpty() && slp.Sni.IsNotEmpty()) SelectedSource.Sni = slp.Sni;
++        }
++        SnowlinkUdpPorts = slp.UdpPorts;
++        SnowlinkAltServers = slp.AltServers;
++        SnowlinkQuicSni = slp.QuicSni;
++        SnowlinkCertPin = slp.CertPin;
++        SnowlinkFingerprint = slp.Fingerprint.IsNullOrEmpty() ? "chrome" : slp.Fingerprint;
++        SnowlinkUdpMode = slp.UdpMode;
++        SnowlinkSplit = slp.Split;
++
+         RawHeaderType = transport.RawHeaderType ?? Global.None;
+         Host = transport.Host ?? string.Empty;
+         Path = transport.Path ?? string.Empty;
+@@ -589,6 +627,23 @@ public partial class AddServerViewModel : MyReactiveObject, ICloseable
+             WarpPublicKey = WarpPublicKey.NullIfEmpty(),
+             WarpPrivateKey = WarpPrivateKey.NullIfEmpty(),
+             WarpAddress = WarpAddress.NullIfEmpty(),
++            SnowlinkQuery = SelectedSource.ConfigType == EConfigType.Snowlink
++                ? SnowlinkFmt.BuildQuery(new SnowlinkParams
++                {
++                    Ports = Ports,
++                    UdpPorts = SnowlinkUdpPorts,
++                    HopInterval = HopInterval,
++                    AltServers = SnowlinkAltServers,
++                    Sni = SelectedSource.Sni ?? string.Empty,
++                    QuicSni = SnowlinkQuicSni,
++                    CertPin = SnowlinkCertPin,
++                    Fingerprint = SnowlinkFingerprint,
++                    UdpMode = SnowlinkUdpMode,
++                    UpMbps = UpMbps,
++                    DownMbps = DownMbps,
++                    Split = SnowlinkSplit,
++                }, SelectedSource.GetProtocolExtra().SnowlinkQuery).NullIfEmpty()
++                : SelectedSource.GetProtocolExtra().SnowlinkQuery,
+         });
+         SelectedSource.SetTransportExtra(transport);
+ 
+diff --git a/v2rayN/ServiceLib/ViewModels/MainWindowViewModel.cs b/v2rayN/ServiceLib/ViewModels/MainWindowViewModel.cs
+index 547f859c..2d8b40cd 100644
+--- a/v2rayN/ServiceLib/ViewModels/MainWindowViewModel.cs
++++ b/v2rayN/ServiceLib/ViewModels/MainWindowViewModel.cs
+@@ -31,6 +31,7 @@ public partial class MainWindowViewModel : MyReactiveObject
+     public ReactiveCommand<RxVoid, RxVoid> AddTuicServerCmd { get; }
+     public ReactiveCommand<RxVoid, RxVoid> AddWireguardServerCmd { get; }
+     public ReactiveCommand<RxVoid, RxVoid> AddAnytlsServerCmd { get; }
++    public ReactiveCommand<RxVoid, RxVoid> AddSnowlinkServerCmd { get; }
+     public ReactiveCommand<RxVoid, RxVoid> AddNaiveServerCmd { get; }
+     public ReactiveCommand<RxVoid, RxVoid> AddMasqueServerCmd { get; }
+     public ReactiveCommand<RxVoid, RxVoid> AddCustomServerCmd { get; }
+@@ -137,6 +138,10 @@ public partial class MainWindowViewModel : MyReactiveObject
+         {
+             await AddServerAsync(EConfigType.Anytls);
+         });
++        AddSnowlinkServerCmd = ReactiveCommand.CreateFromTask(async () =>
++        {
++            await AddServerAsync(EConfigType.Snowlink);
++        });
+         AddNaiveServerCmd = ReactiveCommand.CreateFromTask(async () =>
+         {
+             await AddServerAsync(EConfigType.Naive);
+diff --git a/v2rayN/v2rayN/Views/AddServerWindow.xaml b/v2rayN/v2rayN/Views/AddServerWindow.xaml
+index 846b6aa6..fcf20099 100644
+--- a/v2rayN/v2rayN/Views/AddServerWindow.xaml
++++ b/v2rayN/v2rayN/Views/AddServerWindow.xaml
+@@ -897,6 +897,69 @@
+                         Margin="{StaticResource Margin4}"
+                         Style="{StaticResource DefTextBox}" />
+                 </Grid>
++                <Grid
++                    x:Name="gridSnowlink"
++                    Grid.Row="2"
++                    Visibility="Collapsed">
++                    <Grid.RowDefinitions>
++                        <RowDefinition Height="Auto" />
++                        <RowDefinition Height="Auto" />
++                        <RowDefinition Height="Auto" />
++                        <RowDefinition Height="Auto" />
++                        <RowDefinition Height="Auto" />
++                        <RowDefinition Height="Auto" />
++                        <RowDefinition Height="Auto" />
++                        <RowDefinition Height="Auto" />
++                        <RowDefinition Height="Auto" />
++                        <RowDefinition Height="Auto" />
++                        <RowDefinition Height="Auto" />
++                        <RowDefinition Height="Auto" />
++                        <RowDefinition Height="Auto" />
++                    </Grid.RowDefinitions>
++                    <Grid.ColumnDefinitions>
++                        <ColumnDefinition Width="300" />
++                        <ColumnDefinition Width="Auto" />
++                    </Grid.ColumnDefinitions>
++
++                    <TextBlock Grid.Row="0" Grid.Column="0" Margin="{StaticResource Margin4}" VerticalAlignment="Center" Style="{StaticResource ToolbarTextBlock}" Text="Key (base64url 32B)" />
++                    <TextBox x:Name="txtSnowlinkKey" Grid.Row="0" Grid.Column="1" Width="400" Margin="{StaticResource Margin4}" Style="{StaticResource DefTextBox}" />
++
++                    <TextBlock Grid.Row="1" Grid.Column="0" Margin="{StaticResource Margin4}" VerticalAlignment="Center" Style="{StaticResource ToolbarTextBlock}" Text="TCP Ports (ports)" />
++                    <TextBox x:Name="txtSnowlinkPorts" Grid.Row="1" Grid.Column="1" Width="400" Margin="{StaticResource Margin4}" materialDesign:HintAssist.Hint="443,8443" Style="{StaticResource DefTextBox}" />
++
++                    <TextBlock Grid.Row="2" Grid.Column="0" Margin="{StaticResource Margin4}" VerticalAlignment="Center" Style="{StaticResource ToolbarTextBlock}" Text="UDP Ports (udp)" />
++                    <TextBox x:Name="txtSnowlinkUdpPorts" Grid.Row="2" Grid.Column="1" Width="400" Margin="{StaticResource Margin4}" materialDesign:HintAssist.Hint="443,20000-20100" Style="{StaticResource DefTextBox}" />
++
++                    <TextBlock Grid.Row="3" Grid.Column="0" Margin="{StaticResource Margin4}" VerticalAlignment="Center" Style="{StaticResource ToolbarTextBlock}" Text="UDP Hop Interval (hop)" />
++                    <TextBox x:Name="txtSnowlinkHop" Grid.Row="3" Grid.Column="1" Width="400" Margin="{StaticResource Margin4}" materialDesign:HintAssist.Hint="30s (0 = off)" Style="{StaticResource DefTextBox}" />
++
++                    <TextBlock Grid.Row="4" Grid.Column="0" Margin="{StaticResource Margin4}" VerticalAlignment="Center" Style="{StaticResource ToolbarTextBlock}" Text="Transport Mode (udpmode)" />
++                    <ComboBox x:Name="cmbSnowlinkUdpMode" Grid.Row="4" Grid.Column="1" Width="400" Margin="{StaticResource Margin4}" Style="{StaticResource DefComboBox}" />
++
++                    <TextBlock Grid.Row="5" Grid.Column="0" Margin="{StaticResource Margin4}" VerticalAlignment="Center" Style="{StaticResource ToolbarTextBlock}" Text="SNI (sni)" />
++                    <TextBox x:Name="txtSnowlinkSni" Grid.Row="5" Grid.Column="1" Width="400" Margin="{StaticResource Margin4}" Style="{StaticResource DefTextBox}" />
++
++                    <TextBlock Grid.Row="6" Grid.Column="0" Margin="{StaticResource Margin4}" VerticalAlignment="Center" Style="{StaticResource ToolbarTextBlock}" Text="QUIC SNI (qsni)" />
++                    <TextBox x:Name="txtSnowlinkQuicSni" Grid.Row="6" Grid.Column="1" Width="400" Margin="{StaticResource Margin4}" Style="{StaticResource DefTextBox}" />
++
++                    <TextBlock Grid.Row="7" Grid.Column="0" Margin="{StaticResource Margin4}" VerticalAlignment="Center" Style="{StaticResource ToolbarTextBlock}" Text="Cert Pin (pin)" />
++                    <TextBox x:Name="txtSnowlinkPin" Grid.Row="7" Grid.Column="1" Width="400" Margin="{StaticResource Margin4}" Style="{StaticResource DefTextBox}" />
++
++                    <TextBlock Grid.Row="8" Grid.Column="0" Margin="{StaticResource Margin4}" VerticalAlignment="Center" Style="{StaticResource ToolbarTextBlock}" Text="Fingerprint (fp)" />
++                    <ComboBox x:Name="cmbSnowlinkFp" Grid.Row="8" Grid.Column="1" Width="400" Margin="{StaticResource Margin4}" Style="{StaticResource DefComboBox}" />
++
++                    <TextBlock Grid.Row="9" Grid.Column="0" Margin="{StaticResource Margin4}" VerticalAlignment="Center" Style="{StaticResource ToolbarTextBlock}" Text="Alt Servers (alt)" />
++                    <TextBox x:Name="txtSnowlinkAlt" Grid.Row="9" Grid.Column="1" Width="400" Margin="{StaticResource Margin4}" materialDesign:HintAssist.Hint="[2001:db8::7]" Style="{StaticResource DefTextBox}" />
++
++                    <TextBlock Grid.Row="10" Grid.Column="0" Margin="{StaticResource Margin4}" VerticalAlignment="Center" Style="{StaticResource ToolbarTextBlock}" Text="Up Mbps (up, 0=BBR)" />
++                    <TextBox x:Name="txtSnowlinkUp" Grid.Row="10" Grid.Column="1" Width="400" Margin="{StaticResource Margin4}" Style="{StaticResource DefTextBox}" />
++
++                    <TextBlock Grid.Row="11" Grid.Column="0" Margin="{StaticResource Margin4}" VerticalAlignment="Center" Style="{StaticResource ToolbarTextBlock}" Text="Down Mbps (down, 0=BBR)" />
++                    <TextBox x:Name="txtSnowlinkDown" Grid.Row="11" Grid.Column="1" Width="400" Margin="{StaticResource Margin4}" Style="{StaticResource DefTextBox}" />
++
++                    <TextBlock Grid.Row="12" Grid.Column="0" Margin="{StaticResource Margin4}" VerticalAlignment="Center" Style="{StaticResource ToolbarTextBlock}" Text="UDP Split (split=1)" />
++                    <ToggleButton x:Name="togSnowlinkSplit" Grid.Row="12" Grid.Column="1" Margin="{StaticResource Margin4}" HorizontalAlignment="Left" />
++                </Grid>
+                 <Grid
+                     x:Name="gridNaive"
+                     Grid.Row="2"
+diff --git a/v2rayN/v2rayN/Views/AddServerWindow.xaml.cs b/v2rayN/v2rayN/Views/AddServerWindow.xaml.cs
+index ee900d1b..a30b6047 100644
+--- a/v2rayN/v2rayN/Views/AddServerWindow.xaml.cs
++++ b/v2rayN/v2rayN/Views/AddServerWindow.xaml.cs
+@@ -131,6 +131,22 @@ public partial class AddServerWindow
+                             this.Bind(ViewModel, vm => vm.SelectedSource.Password, v => v.txtId11.Text).DisposeWith(currentTypeDisposables);
+                             break;
+ 
++                        case EConfigType.Snowlink:
++                            this.Bind(ViewModel, vm => vm.SelectedSource.Password, v => v.txtSnowlinkKey.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.Ports, v => v.txtSnowlinkPorts.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SnowlinkUdpPorts, v => v.txtSnowlinkUdpPorts.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.HopInterval, v => v.txtSnowlinkHop.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SnowlinkUdpMode, v => v.cmbSnowlinkUdpMode.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SelectedSource.Sni, v => v.txtSnowlinkSni.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SnowlinkQuicSni, v => v.txtSnowlinkQuicSni.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SnowlinkCertPin, v => v.txtSnowlinkPin.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SnowlinkFingerprint, v => v.cmbSnowlinkFp.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SnowlinkAltServers, v => v.txtSnowlinkAlt.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.UpMbps, v => v.txtSnowlinkUp.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.DownMbps, v => v.txtSnowlinkDown.Text).DisposeWith(currentTypeDisposables);
++                            this.Bind(ViewModel, vm => vm.SnowlinkSplit, v => v.togSnowlinkSplit.IsChecked).DisposeWith(currentTypeDisposables);
++                            break;
++
+                         case EConfigType.Naive:
+                             this.Bind(ViewModel, vm => vm.SelectedSource.Username, v => v.txtId12.Text).DisposeWith(currentTypeDisposables);
+                             this.Bind(ViewModel, vm => vm.SelectedSource.Password, v => v.txtSecurity12.Text).DisposeWith(currentTypeDisposables);
+@@ -282,6 +298,17 @@ public partial class AddServerWindow
+                 gridFinalmask.Visibility = Visibility.Collapsed;
+                 break;
+ 
++            case EConfigType.Snowlink:
++                gridSnowlink.Visibility = Visibility.Visible;
++                sepa2.Visibility = Visibility.Collapsed;
++                gridTransport.Visibility = Visibility.Collapsed;
++                gridTls.Visibility = Visibility.Collapsed;
++                gridFinalmask.Visibility = Visibility.Collapsed;
++                cmbCoreType.IsEnabled = true;
++                cmbSnowlinkUdpMode.ItemsSource = ServiceLib.Handler.Fmt.SnowlinkFmt.UdpModes;
++                cmbSnowlinkFp.ItemsSource = ServiceLib.Handler.Fmt.SnowlinkFmt.Fingerprints;
++                break;
++
+             case EConfigType.Naive:
+                 gridNaive.Visibility = Visibility.Visible;
+                 sepa2.Visibility = Visibility.Collapsed;
+diff --git a/v2rayN/v2rayN/Views/MainWindow.xaml b/v2rayN/v2rayN/Views/MainWindow.xaml
+index 00d4bf68..caebfeb3 100644
+--- a/v2rayN/v2rayN/Views/MainWindow.xaml
++++ b/v2rayN/v2rayN/Views/MainWindow.xaml
+@@ -133,6 +133,10 @@
+                                     x:Name="menuAddAnytlsServer"
+                                     Height="{StaticResource MenuItemHeight}"
+                                     Header="{x:Static resx:ResUI.menuAddAnytlsServer}" />
++                                <MenuItem
++                                    x:Name="menuAddSnowlinkServer"
++                                    Height="{StaticResource MenuItemHeight}"
++                                    Header="Add [Snowlink] server" />
+                                 <MenuItem
+                                     x:Name="menuAddNaiveServer"
+                                     Height="{StaticResource MenuItemHeight}"
+diff --git a/v2rayN/v2rayN/Views/MainWindow.xaml.cs b/v2rayN/v2rayN/Views/MainWindow.xaml.cs
+index 6c9052ae..946e7466 100644
+--- a/v2rayN/v2rayN/Views/MainWindow.xaml.cs
++++ b/v2rayN/v2rayN/Views/MainWindow.xaml.cs
+@@ -45,6 +45,7 @@ public partial class MainWindow
+             this.BindCommand(ViewModel, vm => vm.AddTuicServerCmd, v => v.menuAddTuicServer).DisposeWith(disposables);
+             this.BindCommand(ViewModel, vm => vm.AddWireguardServerCmd, v => v.menuAddWireguardServer).DisposeWith(disposables);
+             this.BindCommand(ViewModel, vm => vm.AddAnytlsServerCmd, v => v.menuAddAnytlsServer).DisposeWith(disposables);
++            this.BindCommand(ViewModel, vm => vm.AddSnowlinkServerCmd, v => v.menuAddSnowlinkServer).DisposeWith(disposables);
+             this.BindCommand(ViewModel, vm => vm.AddNaiveServerCmd, v => v.menuAddNaiveServer).DisposeWith(disposables);
+             this.BindCommand(ViewModel, vm => vm.AddMasqueServerCmd, v => v.menuAddMasqueServer).DisposeWith(disposables);
+             this.BindCommand(ViewModel, vm => vm.AddCustomServerCmd, v => v.menuAddCustomServer).DisposeWith(disposables);
+-- 
+2.55.0.windows.3
+

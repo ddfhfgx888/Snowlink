@@ -1,0 +1,751 @@
+From 6d64e2d3a64be7edf6ff6addfbf062431efaa81f Mon Sep 17 00:00:00 2001
+From: snowlink <snowlink@localhost>
+Date: Sun, 29 Nov 2026 05:43:20 +0000
+Subject: [PATCH] Clash Verge Snowlink: bundled snowlink mihomo, snowlink://
+ import, no updater
+
+- rebrand (product name, binary, identifier, data dir) so it installs next to stock Clash Verge Rev;
+  the NSIS installer no longer deletes the stock app's autostart, shortcuts or uninstall entry
+- snowlink:// share links: paste one or more into the profile import box, or open a snowlink://
+  link (registered URL scheme) to create a local profile with type: snowlink + uri
+- app self-update and in-app core upgrade disabled: both would replace the snowlink core
+- fix the snowlink proxy typing so the frontend typechecks (hop-interval/up/down as hysteria)
+---
+ src-tauri/Cargo.toml                     |   2 +-
+ src-tauri/packages/windows/installer.nsi | 104 +----------------------
+ src-tauri/src/config/prfitem.rs          |   2 +-
+ src-tauri/src/feat/core_upgrade.rs       |   6 ++
+ src-tauri/src/lib.rs                     |  11 +++
+ src-tauri/src/utils/dirs.rs              |   4 +-
+ src-tauri/src/utils/init.rs              |   8 +-
+ src-tauri/src/utils/resolve/mod.rs       |   5 ++
+ src-tauri/src/utils/resolve/scheme.rs    |  65 ++++++++++++++
+ src-tauri/src/utils/server.rs            |   2 +-
+ src-tauri/tauri.conf.json                |  19 ++---
+ src-tauri/tauri.linux.conf.json          |   2 +-
+ src-tauri/tauri.macos.conf.json          |   4 +-
+ src-tauri/tauri.windows.conf.json        |   2 +-
+ src-tauri/webview2.arm64.json            |   8 +-
+ src-tauri/webview2.x64.json              |   8 +-
+ src/pages/profiles.tsx                   |  32 +++++++
+ src/services/update.ts                   |   4 +
+ src/types/global.d.ts                    |   6 +-
+ src/utils/uri-parser/snowlink-profile.ts |  53 ++++++++++++
+ src/utils/uri-parser/snowlink.test.ts    |   6 +-
+ src/utils/uri-parser/snowlink.ts         |  12 ++-
+ 22 files changed, 223 insertions(+), 142 deletions(-)
+ create mode 100644 src/utils/uri-parser/snowlink-profile.ts
+
+diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
+index 6497507..b5c9e86 100644
+--- a/src-tauri/Cargo.toml
++++ b/src-tauri/Cargo.toml
+@@ -26,7 +26,7 @@ clippy = ["tauri/test"]
+ perf-harness = ["dep:tauri-plugin-wdio-webdriver"]
+ 
+ [package.metadata.bundle]
+-identifier = "io.github.clash-verge-rev.clash-verge-rev"
++identifier = "io.github.snowlink.clash-verge-snowlink"
+ 
+ [build-dependencies]
+ tauri-build = { version = "2.7.4", features = [] }
+diff --git a/src-tauri/packages/windows/installer.nsi b/src-tauri/packages/windows/installer.nsi
+index 9df40e8..1c0cefb 100644
+--- a/src-tauri/packages/windows/installer.nsi
++++ b/src-tauri/packages/windows/installer.nsi
+@@ -924,27 +924,7 @@ Section Install
+   Delete "$APPDATA\io.github.clash-verge-rev.clash-verge-rev\window-state.json"
+   Delete "$APPDATA\io.github.clash-verge-rev.clash-verge-rev\.window-state.json"
+ 
+-  ; Clean legacy auto-launch registry entries
+-  StrCpy $R1 "Software\Microsoft\Windows\CurrentVersion\Run"
+-
+-  SetRegView 64
+-  ReadRegStr $R2 HKCU "$R1" "Clash Verge"
+-  ${If} $R2 != ""
+-    DeleteRegValue HKCU "$R1" "Clash Verge"
+-  ${EndIf}
+-  ReadRegStr $R2 HKLM "$R1" "Clash Verge"
+-  ${If} $R2 != ""
+-    DeleteRegValue HKLM "$R1" "Clash Verge"
+-  ${EndIf}
+-  ReadRegStr $R2 HKCU "$R1" "clash-verge"
+-  ${If} $R2 != ""
+-    DeleteRegValue HKCU "$R1" "clash-verge"
+-  ${EndIf}
+-  ReadRegStr $R2 HKLM "$R1" "clash-verge"
+-  ${If} $R2 != ""
+-    DeleteRegValue HKLM "$R1" "clash-verge"
+-  ${EndIf}
+-
++  ; snowlink: entries named "Clash Verge" belong to the stock app installed alongside; leave them alone.
+   ; Remove legacy executables
+   IfFileExists "$INSTDIR\Clash Verge.exe" 0 +2
+     Delete "$INSTDIR\Clash Verge.exe"
+@@ -1116,27 +1096,7 @@ Section Uninstall
+   Delete "$APPDATA\io.github.clash-verge-rev.clash-verge-rev\window-state.json"
+   Delete "$APPDATA\io.github.clash-verge-rev.clash-verge-rev\.window-state.json"
+ 
+-  ; Clean legacy auto-launch registry entries
+-  StrCpy $R1 "Software\Microsoft\Windows\CurrentVersion\Run"
+-
+-  SetRegView 64
+-  ReadRegStr $R2 HKCU "$R1" "Clash Verge"
+-  ${If} $R2 != ""
+-    DeleteRegValue HKCU "$R1" "Clash Verge"
+-  ${EndIf}
+-  ReadRegStr $R2 HKLM "$R1" "Clash Verge"
+-  ${If} $R2 != ""
+-    DeleteRegValue HKLM "$R1" "Clash Verge"
+-  ${EndIf}
+-  ReadRegStr $R2 HKCU "$R1" "clash-verge"
+-  ${If} $R2 != ""
+-    DeleteRegValue HKCU "$R1" "clash-verge"
+-  ${EndIf}
+-  ReadRegStr $R2 HKLM "$R1" "clash-verge"
+-  ${If} $R2 != ""
+-    DeleteRegValue HKLM "$R1" "clash-verge"
+-  ${EndIf}
+-
++  ; snowlink: entries named "Clash Verge" belong to the stock app installed alongside; leave them alone.
+   ; Remove legacy executables
+   IfFileExists "$INSTDIR\Clash Verge.exe" 0 +2
+     Delete "$INSTDIR\Clash Verge.exe"
+@@ -1213,65 +1173,7 @@ Section Uninstall
+       Delete "$DESKTOP\${PRODUCTNAME}.lnk"
+     ${EndIf}
+ 
+-    ; Remove legacy public desktop shortcuts
+-    Delete "C:\Users\Public\Desktop\Clash Verge.lnk"
+-    Delete "C:\Users\Public\Desktop\clash-verge.lnk"
+-
+-    ; Remove legacy shortcuts from all user desktops
+-    DetailPrint "Removing ${PRODUCTNAME} shortcuts from all user desktops..."
+-    SetRegView 64
+-    StrCpy $R1 0
+-    LegacyUserLoop:
+-      EnumRegKey $R2 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList" $R1
+-      ${If} $R2 == ""
+-        Goto LegacyUserDone
+-      ${EndIf}
+-      ReadRegStr $R3 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$R2" "ProfileImagePath"
+-      ${If} $R3 != ""
+-        StrCpy $R4 "$R3\Desktop"
+-        Delete "$R4\Clash Verge.lnk"
+-        Delete "$R4\clash-verge.lnk"
+-      ${EndIf}
+-      IntOp $R1 $R1 + 1
+-      Goto LegacyUserLoop
+-    LegacyUserDone:
+-    !insertmacro SetContext
+-
+-    ; Remove legacy start menu folders
+-    SetShellVarContext current
+-    RMDir /r /REBOOTOK "$SMPROGRAMS\Clash Verge"
+-    RMDir /r /REBOOTOK "$SMPROGRAMS\clash-verge"
+-    !insertmacro SetContext
+-    RMDir /r /REBOOTOK "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Clash Verge"
+-    RMDir /r /REBOOTOK "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\clash-verge"
+-
+-    ; Clean legacy registry keys
+-    SetRegView 64
+-    DeleteRegKey HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Clash Verge.exe"
+-    DeleteRegKey HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\clash-verge.exe"
+-    DeleteRegKey HKLM "Software\Clash Verge Rev"
+-    DeleteRegKey HKLM "Software\Clash Verge"
+-    DeleteRegKey HKCU "Software\Clash Verge Rev"
+-    DeleteRegKey HKCU "Software\Clash Verge"
+-    DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ClashVerge"
+-    DeleteRegKey HKCU "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Clash Verge"
+-
+-    StrCpy $R1 0
+-    LegacyUninstallLoop:
+-      EnumRegKey $R2 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" $R1
+-      ${If} $R2 == ""
+-        Goto LegacyUninstallDone
+-      ${EndIf}
+-      ReadRegStr $R3 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$R2" "DisplayName"
+-      ${If} $R3 != ""
+-        StrCmp $R3 "Clash Verge" 0 +3
+-        StrCmp $R3 "clash-verge" 0 +2
+-        DeleteRegKey HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$R2"
+-      ${EndIf}
+-      IntOp $R1 $R1 + 1
+-      Goto LegacyUninstallLoop
+-    LegacyUninstallDone:
+-    !insertmacro SetContext
++    ; snowlink: entries named "Clash Verge" belong to the stock app installed alongside; leave them alone.
+   ${EndIf}
+ 
+   ; Remove registry information for add/remove programs
+diff --git a/src-tauri/src/config/prfitem.rs b/src-tauri/src/config/prfitem.rs
+index ab7d213..59b8bb1 100644
+--- a/src-tauri/src/config/prfitem.rs
++++ b/src-tauri/src/config/prfitem.rs
+@@ -156,7 +156,7 @@ impl PrfOption {
+ 
+ impl PrfItem {
+     /// Builds an item from a partial value that must include `itype`.
+-    pub(super) async fn from(item: &Self, file_data: Option<String>) -> Result<Self> {
++    pub(crate) async fn from(item: &Self, file_data: Option<String>) -> Result<Self> {
+         let itype = item
+             .itype
+             .as_ref()
+diff --git a/src-tauri/src/feat/core_upgrade.rs b/src-tauri/src/feat/core_upgrade.rs
+index 645274e..7553355 100644
+--- a/src-tauri/src/feat/core_upgrade.rs
++++ b/src-tauri/src/feat/core_upgrade.rs
+@@ -30,6 +30,8 @@ const PACKAGE_TIMEOUT_SECS: u64 = 300;
+ /// Well above any real core package, low enough that a wrong response cannot exhaust memory.
+ const MAX_PACKAGE_BYTES: usize = 64 * 1024 * 1024;
+ 
++const SNOWLINK_CORE_UPGRADE_DISABLED: bool = true;
++
+ static STAGING_GENERATION: AtomicU64 = AtomicU64::new(0);
+ /// `.rollback` and `.old` are fixed paths, so two upgrades must not overlap.
+ static UPGRADE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+@@ -41,6 +43,10 @@ pub struct CoreUpgradeReport {
+ }
+ 
+ pub async fn upgrade_core(force: bool) -> Result<CoreUpgradeReport> {
++    // Upstream releases have no snowlink outbound; replacing the bundled core would break every snowlink node.
++    if SNOWLINK_CORE_UPGRADE_DISABLED {
++        bail!("core upgrade is disabled in the snowlink build: the bundled core is the snowlink mihomo");
++    }
+     let _serialized = UPGRADE_LOCK.lock().await;
+     let core = Config::verge().await.latest_arc().get_valid_clash_core();
+     tracing::Span::current().record("core", tracing::field::display(&core));
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 03eeb28..742d111 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -93,6 +93,17 @@ mod app_init {
+                 }
+             });
+         });
++
++        // on_open_url only sees links that arrive after startup; a link that launched the app
++        // is otherwise dropped. The delay lets profiles and the core finish initialising.
++        if let Ok(Some(urls)) = app.deep_link().get_current() {
++            AsyncHandler::spawn(move || async move {
++                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
++                if let Some(url) = urls.first() {
++                    resolve::resolve_scheme(url.as_ref()).await;
++                }
++            });
++        }
+     }
+ 
+     /// Setup autostart plugin
+diff --git a/src-tauri/src/utils/dirs.rs b/src-tauri/src/utils/dirs.rs
+index 236b3f1..3896b57 100644
+--- a/src-tauri/src/utils/dirs.rs
++++ b/src-tauri/src/utils/dirs.rs
+@@ -9,9 +9,9 @@ use std::{
+ use tauri::Manager as _;
+ 
+ #[cfg(not(feature = "verge-dev"))]
+-pub static APP_ID: &str = "io.github.clash-verge-rev.clash-verge-rev";
++pub static APP_ID: &str = "io.github.snowlink.clash-verge-snowlink";
+ #[cfg(not(feature = "verge-dev"))]
+-pub static BACKUP_DIR: &str = "clash-verge-rev-backup";
++pub static BACKUP_DIR: &str = "clash-verge-snowlink-backup";
+ 
+ #[cfg(feature = "verge-dev")]
+ pub static APP_ID: &str = "io.github.clash-verge-rev.clash-verge-rev.dev";
+diff --git a/src-tauri/src/utils/init.rs b/src-tauri/src/utils/init.rs
+index 927fc79..f70c319 100644
+--- a/src-tauri/src/utils/init.rs
++++ b/src-tauri/src/utils/init.rs
+@@ -561,6 +561,12 @@ pub fn init_scheme() -> Result<()> {
+     let (command, _) = hkcu.create_subkey("Software\\Classes\\Clash\\Shell\\Open\\Command")?;
+     command.set_value("", &format!("{app_exe} \"%1\""))?;
+ 
++    let (snowlink, _) = hkcu.create_subkey("Software\\Classes\\snowlink")?;
++    snowlink.set_value("", &"URL:snowlink")?;
++    snowlink.set_value("URL Protocol", &"")?;
++    let (command, _) = hkcu.create_subkey("Software\\Classes\\snowlink\\Shell\\Open\\Command")?;
++    command.set_value("", &format!("{app_exe} \"%1\""))?;
++
+     Ok(())
+ }
+ #[cfg(target_os = "linux")]
+@@ -591,7 +597,7 @@ pub const fn init_scheme() -> Result<()> {
+ }
+ 
+ #[cfg(target_os = "linux")]
+-const DEEP_LINK_SCHEMES: &[&str] = &["clash", "clash-verge"];
++const DEEP_LINK_SCHEMES: &[&str] = &["clash", "clash-verge", "snowlink"];
+ 
+ pub async fn startup_script() -> Result<()> {
+     let app_handle = handle::Handle::app_handle();
+diff --git a/src-tauri/src/utils/resolve/mod.rs b/src-tauri/src/utils/resolve/mod.rs
+index fa408f2..10a4592 100644
+--- a/src-tauri/src/utils/resolve/mod.rs
++++ b/src-tauri/src/utils/resolve/mod.rs
+@@ -156,6 +156,11 @@ async fn init_silent_updater() {
+     use crate::core::SilentUpdater;
+     use crate::core::handle::Handle;
+ 
++    // The snowlink build has no update channel: upstream updates would drop the snowlink core.
++    if cfg!(not(feature = "verge-dev")) {
++        logging!(info, Type::Setup, "Silent updater disabled in the snowlink build");
++        return;
++    }
+     logging!(debug, Type::Setup, "Initializing silent updater...");
+ 
+     let app_handle = Handle::app_handle();
+diff --git a/src-tauri/src/utils/resolve/scheme.rs b/src-tauri/src/utils/resolve/scheme.rs
+index 66c4212..7eece30 100644
+--- a/src-tauri/src/utils/resolve/scheme.rs
++++ b/src-tauri/src/utils/resolve/scheme.rs
+@@ -26,6 +26,11 @@ pub(super) async fn resolve_scheme(param: &str) -> Result<()> {
+     let link_parsed = Url::parse(param_str)
+         .map_err(|e| anyhow::anyhow!("failed to parse deep link: {e:?}, param: {masked_deep_link}"))?;
+ 
++    if link_parsed.scheme() == "snowlink" {
++        import_snowlink(param_str, &link_parsed).await;
++        return Ok(());
++    }
++
+     let Some((url, name)) = extract_subscription_info(&link_parsed) else {
+         logging!(
+             warn,
+@@ -112,6 +117,66 @@ async fn import_subscription(url: &str, name: Option<&String>) {
+     post_import_updates(&uid, had_current_profile).await;
+ }
+ 
++fn yaml_quote(s: &str) -> std::string::String {
++    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
++}
++
++/// A one-node profile; the snowlink mihomo core parses the share link itself (`uri:`).
++fn snowlink_profile_yaml(name: &str, uri: &str) -> std::string::String {
++    let name = yaml_quote(name);
++    let uri = yaml_quote(uri);
++    let mut y = format!(
++        "# Imported from a snowlink:// link. Needs the snowlink mihomo core.\nproxies:\n  - name: {name}\n    type: snowlink\n    uri: {uri}\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [{name}, DIRECT]\nrules:\n"
++    );
++    for cidr in ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"] {
++        y.push_str(&format!("  - IP-CIDR,{cidr},DIRECT,no-resolve\n"));
++    }
++    for cidr in ["::1/128", "fc00::/7", "fe80::/10"] {
++        y.push_str(&format!("  - IP-CIDR6,{cidr},DIRECT,no-resolve\n"));
++    }
++    y.push_str("  - MATCH,PROXY\n");
++    y
++}
++
++async fn import_snowlink(raw: &str, link: &Url) {
++    if link.username().is_empty() || link.host_str().is_none() {
++        handle::Handle::notice(NoticeStatus::ImportSubUrlError, "invalid snowlink:// link".to_string());
++        return;
++    }
++    let name = link
++        .fragment()
++        .map(|f| percent_decode_str(f).decode_utf8_lossy().trim().to_string())
++        .filter(|n| !n.is_empty())
++        .unwrap_or_else(|| format!("snowlink {}", link.host_str().unwrap_or_default().trim_matches(['[', ']'])));
++    let had_current_profile = Config::profiles().await.latest_arc().current.is_some();
++    let template = PrfItem {
++        itype: Some("local".into()),
++        name: Some(name.as_str().into()),
++        desc: Some("snowlink://".into()),
++        ..PrfItem::default()
++    };
++    let yaml = snowlink_profile_yaml(&name, raw.trim());
++    let mut item = match PrfItem::from(&template, Some(yaml.as_str().into())).await {
++        Ok(item) => item,
++        Err(e) => {
++            handle::Handle::notice(NoticeStatus::ImportSubUrlError, e.to_string());
++            return;
++        }
++    };
++    let uid = item.uid.clone().unwrap_or_default();
++    if let Err(e) = profiles::profiles_append_item_safe(&mut item).await {
++        Config::profiles().await.discard();
++        handle::Handle::notice(NoticeStatus::ImportSubUrlError, e.to_string());
++        return;
++    }
++    if let Err(e) = profiles::profiles_save_file_safe().await {
++        handle::Handle::notice(NoticeStatus::ImportSubUrlError, e.to_string());
++        return;
++    }
++    handle::Handle::notice(NoticeStatus::ImportSubUrlOk, "");
++    post_import_updates(&uid, had_current_profile).await;
++}
++
+ async fn fetch_profile_item(url: &str, name: Option<&String>) -> Option<PrfItem> {
+     match PrfItem::from_url(url, name, None, None).await {
+         Ok(item) => Some(item),
+diff --git a/src-tauri/src/utils/server.rs b/src-tauri/src/utils/server.rs
+index 42d097a..9296e55 100644
+--- a/src-tauri/src/utils/server.rs
++++ b/src-tauri/src/utils/server.rs
+@@ -127,7 +127,7 @@ async fn notify_existing_instance(record: &InstanceRecord) -> bool {
+     };
+     #[cfg(not(target_os = "macos"))]
+     let request = if let Some(arg) = std::env::args().nth(1).as_deref() {
+-        if arg.starts_with("clash:") {
++        if arg.starts_with("clash:") || arg.starts_with("snowlink:") {
+             client
+                 .get(format!("http://127.0.0.1:{}/commands/scheme", record.port))
+                 .query(&[("param", arg)])
+diff --git a/src-tauri/tauri.conf.json b/src-tauri/tauri.conf.json
+index 6807524..81af9d3 100644
+--- a/src-tauri/tauri.conf.json
++++ b/src-tauri/tauri.conf.json
+@@ -3,7 +3,7 @@
+   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+   "bundle": {
+     "active": true,
+-    "longDescription": "Clash Verge Rev",
++    "longDescription": "Clash Verge Rev with the snowlink mihomo core (unofficial fork)",
+     "icon": [
+       "icons/32x32.png",
+       "icons/128x128.png",
+@@ -13,12 +13,12 @@
+       "icons/Assets.car"
+     ],
+     "resources": ["resources"],
+-    "publisher": "Clash Verge Rev",
++    "publisher": "snowlink (fork of Clash Verge Rev)",
+     "externalBin": ["sidecar/verge-mihomo", "sidecar/verge-mihomo-alpha"],
+     "copyright": "GNU General Public License v3.0",
+     "category": "DeveloperTool",
+-    "shortDescription": "Clash Verge Rev",
+-    "createUpdaterArtifacts": true
++    "shortDescription": "Clash Verge Snowlink",
++    "createUpdaterArtifacts": false
+   },
+   "build": {
+     "beforeBuildCommand": "pnpm run web:build",
+@@ -27,15 +27,14 @@
+     "devUrl": "http://localhost:3000/",
+     "removeUnusedCommands": true
+   },
+-  "productName": "Clash Verge",
+-  "identifier": "io.github.clash-verge-rev.clash-verge-rev",
++  "productName": "Clash Verge Snowlink",
++  "mainBinaryName": "clash-verge-snowlink",
++  "identifier": "io.github.snowlink.clash-verge-snowlink",
+   "plugins": {
+     "updater": {
+       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQyOEMyRjBCQkVGOUJEREYKUldUZnZmbStDeStNMHU5Mmo1N24xQXZwSVRYbXA2NUpzZE5oVzlqeS9Bc0t6RVV4MmtwVjBZaHgK",
+       "endpoints": [
+-        "https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update.json",
+-        "https://update.hwdns.net/https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-proxy.json",
+-        "https://gh-proxy.org/https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-proxy.json"
++        "https://127.0.0.1/snowlink-build-has-no-updater.json"
+       ],
+       "windows": {
+         "installMode": "passive"
+@@ -43,7 +42,7 @@
+     },
+     "deep-link": {
+       "desktop": {
+-        "schemes": ["clash", "clash-verge"]
++        "schemes": ["clash", "clash-verge", "snowlink"]
+       }
+     }
+   },
+diff --git a/src-tauri/tauri.linux.conf.json b/src-tauri/tauri.linux.conf.json
+index 166faf2..9c047e6 100644
+--- a/src-tauri/tauri.linux.conf.json
++++ b/src-tauri/tauri.linux.conf.json
+@@ -1,6 +1,6 @@
+ {
+   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+-  "identifier": "io.github.clash-verge-rev.clash-verge-rev",
++  "identifier": "io.github.snowlink.clash-verge-snowlink",
+   "bundle": {
+     "targets": ["deb", "rpm"],
+     "linux": {
+diff --git a/src-tauri/tauri.macos.conf.json b/src-tauri/tauri.macos.conf.json
+index 4520081..a604266 100644
+--- a/src-tauri/tauri.macos.conf.json
++++ b/src-tauri/tauri.macos.conf.json
+@@ -1,7 +1,7 @@
+ {
+   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+-  "identifier": "io.github.clash-verge-rev.clash-verge-rev",
+-  "productName": "Clash Verge",
++  "identifier": "io.github.snowlink.clash-verge-snowlink",
++  "productName": "Clash Verge Snowlink",
+   "bundle": {
+     "targets": ["app", "dmg"],
+     "macOS": {
+diff --git a/src-tauri/tauri.windows.conf.json b/src-tauri/tauri.windows.conf.json
+index 4897d03..10055db 100644
+--- a/src-tauri/tauri.windows.conf.json
++++ b/src-tauri/tauri.windows.conf.json
+@@ -1,6 +1,6 @@
+ {
+   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+-  "identifier": "io.github.clash-verge-rev.clash-verge-rev",
++  "identifier": "io.github.snowlink.clash-verge-snowlink",
+   "bundle": {
+     "targets": ["nsis"],
+     "windows": {
+diff --git a/src-tauri/webview2.arm64.json b/src-tauri/webview2.arm64.json
+index 44decb2..273709a 100644
+--- a/src-tauri/webview2.arm64.json
++++ b/src-tauri/webview2.arm64.json
+@@ -1,6 +1,6 @@
+ {
+   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+-  "identifier": "io.github.clash-verge-rev.clash-verge-rev",
++  "identifier": "io.github.snowlink.clash-verge-snowlink",
+   "bundle": {
+     "targets": ["nsis"],
+     "windows": {
+@@ -25,11 +25,7 @@
+     "updater": {
+       "active": true,
+       "dialog": false,
+-      "endpoints": [
+-        "https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-fixed-webview2.json",
+-        "https://update.hwdns.net/https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-fixed-webview2-proxy.json",
+-        "https://gh-proxy.org/https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-fixed-webview2-proxy.json"
+-      ],
++      "endpoints": ["https://127.0.0.1/snowlink-build-has-no-updater.json"],
+       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQyOEMyRjBCQkVGOUJEREYKUldUZnZmbStDeStNMHU5Mmo1N24xQXZwSVRYbXA2NUpzZE5oVzlqeS9Bc0t6RVV4MmtwVjBZaHgK"
+     }
+   }
+diff --git a/src-tauri/webview2.x64.json b/src-tauri/webview2.x64.json
+index 19d01de..fe4aedb 100644
+--- a/src-tauri/webview2.x64.json
++++ b/src-tauri/webview2.x64.json
+@@ -1,6 +1,6 @@
+ {
+   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+-  "identifier": "io.github.clash-verge-rev.clash-verge-rev",
++  "identifier": "io.github.snowlink.clash-verge-snowlink",
+   "bundle": {
+     "targets": ["nsis"],
+     "windows": {
+@@ -25,11 +25,7 @@
+     "updater": {
+       "active": true,
+       "dialog": false,
+-      "endpoints": [
+-        "https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-fixed-webview2.json",
+-        "https://update.hwdns.net/https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-fixed-webview2-proxy.json",
+-        "https://gh-proxy.org/https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-fixed-webview2-proxy.json"
+-      ],
++      "endpoints": ["https://127.0.0.1/snowlink-build-has-no-updater.json"],
+       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQyOEMyRjBCQkVGOUJEREYKUldUZnZmbStDeStNMHU5Mmo1N24xQXZwSVRYbXA2NUpzZE5oVzlqeS9Bc0t6RVV4MmtwVjBZaHgK"
+     }
+   }
+diff --git a/src/pages/profiles.tsx b/src/pages/profiles.tsx
+index c46bdf2..aebe9b0 100644
+--- a/src/pages/profiles.tsx
++++ b/src/pages/profiles.tsx
+@@ -60,6 +60,10 @@ import {
+ } from '@/store/app-store-context'
+ import { debugLog } from '@/utils/debug'
+ import { isValidUrl } from '@/utils/network'
++import {
++  buildSnowlinkProfile,
++  splitSnowlinks,
++} from '@/utils/uri-parser/snowlink-profile'
+ 
+ // 与 src-tauri/src/main.rs 的 worker_limit 上限(8)保持一致，避免前后端更新风暴不对齐
+ const PROFILE_UPDATE_WORKER_LIMIT = 8
+@@ -203,8 +207,36 @@ const ProfilePage = () => {
+     return [...new Set([profiles.current ?? ''])].filter(Boolean)
+   }
+ 
++  const onImportSnowlinks = async (links: string[]) => {
++    setLoading(true)
++    const prevCurrent = profiles.current
++    try {
++      const { name, yaml } = buildSnowlinkProfile(links)
++      await mutate(
++        () =>
++          createProfile(
++            { type: 'local', name, desc: 'snowlink://', url: null, option: null },
++            yaml,
++          ),
++        { id: 'create-profile', errorNotice: false },
++      )
++      showNotice.success('shared.feedback.notifications.importSuccess')
++      setUrl('')
++      await performRobustRefresh(prevCurrent)
++    } catch (err) {
++      showNotice.error('profiles.page.feedback.notifications.importFail', err)
++    } finally {
++      setLoading(false)
++    }
++  }
++
+   const onImport = async () => {
+     if (!url) return
++    const snowlinks = splitSnowlinks(url)
++    if (snowlinks) {
++      await onImportSnowlinks(snowlinks)
++      return
++    }
+     if (!isValidUrl(url)) {
+       showNotice.error('profiles.page.feedback.errors.invalidUrl')
+       return
+diff --git a/src/services/update.ts b/src/services/update.ts
+index 16eea07..eb25336 100644
+--- a/src/services/update.ts
++++ b/src/services/update.ts
+@@ -23,11 +23,15 @@ const compareVersions = (a: string | null, b: string | null): number | null => {
+   }
+ }
+ 
++const SNOWLINK_NO_UPDATER: boolean = true
++
+ const localVersionNormalized = normalizeVersion(appVersion)
+ 
+ export const checkUpdateSafe = async (
+   options?: CheckOptions,
+ ): Promise<Update | null> => {
++  // The snowlink build has no update channel: upstream updates would drop the snowlink core.
++  if (SNOWLINK_NO_UPDATER) return null
+   const result = await check(options ?? {})
+   if (!result) return null
+ 
+diff --git a/src/types/global.d.ts b/src/types/global.d.ts
+index 7b73374..5b94fa6 100644
+--- a/src/types/global.d.ts
++++ b/src/types/global.d.ts
+@@ -725,7 +725,7 @@ interface IProxySnowlinkConfig extends IProxyBaseConfig {
+   port?: number
+   ports?: string
+   'udp-ports'?: string
+-  'hop-interval'?: string
++  'hop-interval'?: number
+   'alt-servers'?: string[]
+   key?: string
+   uri?: string
+@@ -736,8 +736,8 @@ interface IProxySnowlinkConfig extends IProxyBaseConfig {
+   pin?: string
+   hedge?: boolean
+   split?: boolean
+-  up?: number
+-  down?: number
++  up?: string
++  down?: string
+   udp?: boolean
+ }
+ interface IProxyConfig
+diff --git a/src/utils/uri-parser/snowlink-profile.ts b/src/utils/uri-parser/snowlink-profile.ts
+new file mode 100644
+index 0000000..0d63322
+--- /dev/null
++++ b/src/utils/uri-parser/snowlink-profile.ts
+@@ -0,0 +1,53 @@
++import { URI_Snowlink } from './snowlink'
++
++// JSON strings are valid YAML double-quoted scalars.
++const q = (s: string) => JSON.stringify(s)
++
++const DIRECT_CIDRS = [
++  'IP-CIDR,127.0.0.0/8',
++  'IP-CIDR,10.0.0.0/8',
++  'IP-CIDR,172.16.0.0/12',
++  'IP-CIDR,192.168.0.0/16',
++  'IP-CIDR,100.64.0.0/10',
++  'IP-CIDR,169.254.0.0/16',
++  'IP-CIDR6,::1/128',
++  'IP-CIDR6,fc00::/7',
++  'IP-CIDR6,fe80::/10',
++]
++
++/** Splits pasted text into snowlink:// links; null when anything else is in it. */
++export function splitSnowlinks(text: string): string[] | null {
++  const items = text.trim().split(/\s+/).filter(Boolean)
++  if (items.length === 0) return null
++  return items.every((i) => i.toLowerCase().startsWith('snowlink://'))
++    ? items
++    : null
++}
++
++/**
++ * Builds a local profile from snowlink:// links. Each link is validated with the URI parser,
++ * then stored as `uri:` so the snowlink mihomo core parses it with its own (complete) parser.
++ */
++export function buildSnowlinkProfile(links: string[]): {
++  name: string
++  yaml: string
++} {
++  const names: string[] = []
++  const proxies = links.map((link) => {
++    const parsed = URI_Snowlink(link)
++    let name = parsed.name
++    for (let i = 2; names.includes(name); i++) name = `${parsed.name} ${i}`
++    names.push(name)
++    return `  - name: ${q(name)}\n    type: snowlink\n    uri: ${q(link)}\n`
++  })
++  const yaml =
++    '# Imported from snowlink:// links. Needs the snowlink mihomo core.\n' +
++    'proxies:\n' +
++    proxies.join('') +
++    'proxy-groups:\n  - name: PROXY\n    type: select\n' +
++    `    proxies: [${[...names.map(q), 'DIRECT'].join(', ')}]\n` +
++    'rules:\n' +
++    DIRECT_CIDRS.map((r) => `  - ${r},DIRECT,no-resolve\n`).join('') +
++    '  - MATCH,PROXY\n'
++  return { name: names.length === 1 ? names[0] : 'snowlink', yaml }
++}
+diff --git a/src/utils/uri-parser/snowlink.test.ts b/src/utils/uri-parser/snowlink.test.ts
+index c0c05d5..e95cb3b 100644
+--- a/src/utils/uri-parser/snowlink.test.ts
++++ b/src/utils/uri-parser/snowlink.test.ts
+@@ -17,7 +17,7 @@ describe('snowlink uri', () => {
+       key: KEY,
+       ports: '443,8443,2053',
+       'udp-ports': '443,20000-20100',
+-      'hop-interval': '20s',
++      'hop-interval': 20,
+       'alt-servers': ['2001:db8::7'],
+       sni: 'www.example.com',
+       'quic-sni': 'q.example.com',
+@@ -26,8 +26,8 @@ describe('snowlink uri', () => {
+       pin: 'abcPIN',
+       hedge: true,
+       split: true,
+-      up: 30,
+-      down: 200,
++      up: '30',
++      down: '200',
+       udp: true,
+     })
+   })
+diff --git a/src/utils/uri-parser/snowlink.ts b/src/utils/uri-parser/snowlink.ts
+index c2cb185..2235d13 100644
+--- a/src/utils/uri-parser/snowlink.ts
++++ b/src/utils/uri-parser/snowlink.ts
+@@ -58,7 +58,13 @@ export function URI_Snowlink(line: string): IProxySnowlinkConfig {
+   if (ports) proxy.ports = ports
+   const udpPorts = parsePortList(params.udp)
+   if (udpPorts) proxy['udp-ports'] = udpPorts
+-  if (params.hop) proxy['hop-interval'] = params.hop
++  if (params.hop) {
++    // Seconds, as for hysteria; mihomo also accepts the plain number.
++    const m = /^(\d+)(s|m)?$/i.exec(params.hop.trim())
++    if (!m) throw new Error('Invalid snowlink hop interval')
++    proxy['hop-interval'] =
++      Number(m[1]) * (m[2]?.toLowerCase() === 'm' ? 60 : 1)
++  }
+   if (params.alt) {
+     const alt = params.alt
+       .split(',')
+@@ -87,8 +93,8 @@ export function URI_Snowlink(line: string): IProxySnowlinkConfig {
+   if (params.hedge === '1' || params.hedge === 'true') proxy.hedge = true
+   if (params.split === '1' || params.split === 'true') proxy.split = true
+   const up = parseInteger(params.up)
+-  if (up !== undefined) proxy.up = up
++  if (up !== undefined) proxy.up = String(up)
+   const down = parseInteger(params.down)
+-  if (down !== undefined) proxy.down = down
++  if (down !== undefined) proxy.down = String(down)
+   return proxy
+ }
+-- 
+2.55.0.windows.3
+

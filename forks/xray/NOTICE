@@ -1,0 +1,12 @@
+Upstream Project: XTLS/Xray-core (https://github.com/XTLS/Xray-core)
+License: Mozilla Public License Version 2.0 (MPL-2.0)
+
+The patches in this directory add the `snowlink` outbound (`proxy/snowlink`)
+to Xray-core (built as `snowxray`).
+In accordance with MPL-2.0:
+- Modifications to MPL-2.0 files and the patch set in this directory are
+  licensed under MPL-2.0.
+- If you distribute compiled binaries, you must inform recipients how to
+  obtain the Source Code Form of the Covered Software under MPL-2.0.
+
+Full MPL-2.0 text: https://www.mozilla.org/en-US/MPL/2.0/

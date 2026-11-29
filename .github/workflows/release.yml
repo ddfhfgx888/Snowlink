@@ -1,0 +1,364 @@
+# Secrets: None required for unsigned builds (uses built-in GITHUB_TOKEN with
+# `permissions: contents: write`). Optional future signing (Android keystore,
+# macOS notarization) would require repository secrets if enabled.
+name: Build & Release snowlink Suite
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  cores:
+    name: Build Cores & Server (11 targets)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run protocol tests
+        run: go test ./...
+
+      - name: Fetch and patch mihomo, sing-box, xray
+        run: sh forks/fetch.sh mihomo sing-box xray
+
+      - name: Test patched cores
+        run: |
+          (cd forks/mihomo/src && go test -v ./adapter/outbound -run TestSnowlink)
+          (cd forks/sing-box/src && go test -v ./protocol/snowlink)
+          (cd forks/xray/src && go test -v ./proxy/snowlink)
+
+      - name: Build snowlink-server
+        run: |
+          mkdir -p release/server
+          for ar in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$ar go build -trimpath -ldflags="-s -w" -o "release/server/snowlink-server-linux-$ar" ./cmd/snowlink-server
+          done
+          cp server/deploy/snowlink-install.sh release/server/snowlink-install.sh
+
+      - name: Build mihomo, snowbox, snowxray (all 11 targets)
+        run: |
+          sh forks/build.sh mihomo
+          sh forks/build.sh sing-box
+          sh forks/build.sh xray
+          mkdir -p release/cores
+          cp forks/mihomo/build/* release/cores/
+          cp forks/sing-box/build/* release/cores/
+          cp forks/xray/build/* release/cores/
+
+      - name: Copy core replacement tools
+        run: |
+          mkdir -p release/tools
+          cp tools/replace-core/* release/tools/
+          mv release/tools/README.md release/tools/replace-core-README.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cores-and-tools
+          path: release/
+
+  v2rayn:
+    name: Build v2rayN (Windows)
+    needs: cores
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cores-and-tools
+          path: release/
+
+      - name: Fetch and patch v2rayN
+        shell: bash
+        run: sh forks/fetch.sh v2rayn
+
+      - name: Test v2rayN ServiceLib
+        run: dotnet test forks/v2rayn/src/v2rayN/ServiceLib.Tests/ServiceLib.Tests.csproj -c Release
+
+      - name: Publish v2rayN (win-x64) with bundled snowbox, snowxray, mihomo
+        shell: pwsh
+        run: |
+          dotnet publish forks/v2rayn/src/v2rayN/v2rayN/v2rayN.csproj -c Release -r win-x64 --self-contained false -o out/v2rayN-snowlink-win-x64
+          New-Item -ItemType Directory -Force -Path out/v2rayN-snowlink-win-x64/bin/sing_box, out/v2rayN-snowlink-win-x64/bin/xray, out/v2rayN-snowlink-win-x64/bin/mihomo | Out-Null
+          Copy-Item release/cores/snowbox-windows-amd64.exe out/v2rayN-snowlink-win-x64/bin/sing_box/sing-box.exe
+          Copy-Item release/cores/snowxray-windows-amd64.exe out/v2rayN-snowlink-win-x64/bin/xray/xray.exe
+          Copy-Item release/cores/mihomo-windows-amd64.exe out/v2rayN-snowlink-win-x64/bin/mihomo/mihomo.exe
+          Compress-Archive -Path out/v2rayN-snowlink-win-x64 -DestinationPath out/v2rayN-snowlink-win-x64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v2rayn-win-x64
+          path: out/v2rayN-snowlink-win-x64.zip
+
+  v2rayn-macos:
+    name: Build v2rayN (macOS x64 + arm64, unsigned)
+    needs: cores
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: cores-and-tools
+          path: release/
+
+      - name: Fetch and patch v2rayN
+        run: sh forks/fetch.sh v2rayn
+
+      - name: Publish v2rayN.Desktop and package v2rayN.app with bundled snowbox, snowxray, mihomo
+        run: |
+          ver=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' forks/v2rayn/src/v2rayN/Directory.Build.props | head -1)
+          for a in x64 arm64; do
+            dotnet publish forks/v2rayn/src/v2rayN/v2rayN.Desktop/v2rayN.Desktop.csproj -c Release -r osx-$a -p:SelfContained=true -p:IsAot=false -o out/osx-$a
+            python3 forks/v2rayn/package-macos.py out/osx-$a release/cores $a "$ver" out/v2rayN-snowlink-osx-$a.zip
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v2rayn-macos
+          path: out/v2rayN-snowlink-osx-*.zip
+
+  clash-verge:
+    name: Build Clash Verge Snowlink (${{ matrix.target }})
+    needs: cores
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, out: 'nsis/*.exe' }
+          - { os: macos-14,       target: aarch64-apple-darwin,   out: 'dmg/*.dmg' }
+          - { os: macos-14,       target: x86_64-apple-darwin,    out: 'dmg/*.dmg' }
+          - { os: ubuntu-22.04,   target: x86_64-unknown-linux-gnu, out: 'deb/*.deb' }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: cores-and-tools
+          path: release/
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
+      - name: Fetch and patch clash-verge
+        shell: bash
+        run: sh forks/fetch.sh clash-verge
+      - name: Rust toolchain and target
+        shell: bash
+        working-directory: forks/clash-verge/src
+        run: rustup show && rustup target add ${{ matrix.target }}
+      - name: Build (bundled snowlink mihomo, no updater)
+        shell: bash
+        run: sh forks/clash-verge/build.sh ${{ matrix.target }} release/cores
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clash-verge-snowlink-${{ matrix.target }}
+          path: forks/clash-verge/src/target/${{ matrix.target }}/release/bundle/${{ matrix.out }}
+
+  v2rayng:
+    name: Build v2rayNG (Android)
+    needs: cores
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Fetch and patch xray & v2rayng
+        run: sh forks/fetch.sh xray v2rayng
+
+      - name: Build custom libv2ray.aar
+        run: sh forks/v2rayng/build-libv2ray.sh
+
+      - name: Test and assemble v2rayNG APK
+        run: |
+          cd forks/v2rayng/src/V2rayNG
+          chmod +x gradlew
+          ./gradlew testFdroidDebugUnitTest assembleFdroidRelease
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v2rayng-android
+          path: forks/v2rayng/src/V2rayNG/app/build/outputs/apk/fdroid/release/*.apk
+
+  flclash:
+    name: Build FlClash Snowlink (Android)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch and patch FlClash
+        run: sh forks/fetch.sh flclash
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: forks/flclash/src/core/go.mod
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+
+      # Optional secrets sign the APKs as io.github.snowlink.flclash; without them Gradle uses
+      # the debug key and the id gets FlClash's ".dev" suffix.
+      - name: Patch the embedded core and build the APKs
+        env:
+          FLCLASH_KEYSTORE_B64: ${{ secrets.FLCLASH_KEYSTORE_B64 }}
+          FLCLASH_STORE_PASSWORD: ${{ secrets.FLCLASH_STORE_PASSWORD }}
+          FLCLASH_KEY_ALIAS: ${{ secrets.FLCLASH_KEY_ALIAS }}
+        run: sh forks/flclash/build.sh android
+
+      - name: Test the snowlink share-link glue
+        run: |
+          cd forks/flclash/src/core
+          go test -run 'Snowlink|ShareLink' .
+          go test github.com/metacubex/mihomo/common/convert github.com/metacubex/mihomo/adapter/outbound
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flclash-snowlink-android
+          path: forks/flclash/build/*.apk
+
+  flclash-macos:
+    name: Build FlClash Snowlink (macOS ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            arch: arm64
+          - os: macos-15-intel
+            arch: amd64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch and patch FlClash
+        run: sh forks/fetch.sh flclash
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: forks/flclash/src/core/go.mod
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+
+      - name: Install appdmg
+        run: npm install -g appdmg
+
+      # Upstream turns Impeller off on Intel Macs (its .agents/flutter-upgrade.md).
+      - name: Disable Impeller on Intel macOS
+        if: matrix.arch == 'amd64'
+        run: plutil -replace FLTEnableImpeller -bool NO forks/flclash/src/macos/Runner/Info.plist
+
+      # Unsigned: first launch needs right-click > Open, or xattr -cr on the app.
+      - name: Patch the embedded core and package the dmg
+        env:
+          # Upstream's setting: the setup hook builds the Core for the host slice only.
+          FLUTTER_MACOS_ARM64_ONLY: ${{ matrix.arch == 'arm64' }}
+        run: sh forks/flclash/build.sh macos
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flclash-snowlink-macos-${{ matrix.arch }}
+          path: forks/flclash/build/*.dmg
+
+  flclash-windows:
+    name: Build FlClash Snowlink (Windows x64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch and patch FlClash
+        run: |
+          git config --global core.longpaths true
+          sh forks/fetch.sh flclash
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: forks/flclash/src/core/go.mod
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+
+      - name: Patch the embedded core and package installer + portable zip
+        run: sh forks/flclash/build.sh windows
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flclash-snowlink-windows-x64
+          path: |
+            forks/flclash/build/*.exe
+            forks/flclash/build/*.zip
+
+  checksums-and-release:
+    name: Generate SHA256SUMS & Publish Release
+    needs: [cores, v2rayn, v2rayn-macos, clash-verge, v2rayng, flclash, flclash-macos, flclash-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+
+      - name: Flatten artifacts and compute SHA256SUMS
+        run: |
+          mkdir -p dist-release
+          find all-artifacts -type f | while read -r f; do
+            b=$(basename "$f")
+            [ -e "dist-release/$b" ] && { echo "duplicate asset name: $b" >&2; exit 1; }
+            cp "$f" "dist-release/$b"
+          done
+          (cd dist-release && sha256sum * > SHA256SUMS)
+          cat dist-release/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-with-sha256sums
+          path: dist-release/
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-release/*

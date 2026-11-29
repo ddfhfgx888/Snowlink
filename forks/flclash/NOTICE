@@ -1,0 +1,27 @@
+Upstream Project: chen08209/FlClash (https://github.com/chen08209/FlClash)
+Embedded core:    chen08209/Clash.Meta, branch FlClash (a fork of MetaCubeX/mihomo)
+License: GNU General Public License v3.0 (GPL-3.0)
+
+The patches in this directory turn FlClash into "FlClash Snowlink":
+- patches/       FlClash itself: snowlink:// share-link import and export, the
+                 snowlink proxy type in the YAML editor schema, its own application
+                 id, name, data directory and helper service on Android, Windows,
+                 macOS and Linux, and no upstream update check.
+- core-patches/  the embedded Clash.Meta core: snowlink:// in the share-link
+                 converter. It is applied on top of ../mihomo/patches, which adds
+                 the snowlink outbound itself.
+
+In accordance with GPL-3.0:
+- These patches, and any modified FlClash or Clash.Meta source tree or compiled
+  APK or desktop package derived from them, are licensed under GPL-3.0.
+- If you distribute an APK or desktop package built from this directory, you must also provide
+  access to the corresponding complete source code: the upstream commits pinned
+  in ../PINS.txt (FlClash and its core/Clash.Meta and plugins/prism_ui
+  submodules), these patches, ../mihomo/patches, and the snowlink core in this
+  repository that the core links.
+
+"FlClash" is the upstream project's name; this build is not affiliated with or
+endorsed by it, and installs under its own application id so it does not
+replace the official app.
+
+Full GPL-3.0 text: https://www.gnu.org/licenses/gpl-3.0.txt

@@ -1,0 +1,7 @@
+*.key
+*.pem
+/bin/
+/dist/
+/out/
+/release/public/
+server.local.json
