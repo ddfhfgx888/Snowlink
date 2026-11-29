@@ -22,6 +22,12 @@ jobs:
     name: Build Cores & Server (11 targets)
     runs-on: ubuntu-latest
     steps:
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
@@ -165,6 +171,9 @@ jobs:
       - name: Linux build dependencies
         if: runner.os == 'Linux'
         run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libssl-dev
       - name: Fetch and patch clash-verge
@@ -187,6 +196,12 @@ jobs:
     needs: cores
     runs-on: ubuntu-latest
     steps:
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/.ghcup /usr/share/miniconda
+          df -h
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
@@ -219,6 +234,12 @@ jobs:
     name: Build FlClash Snowlink (Android)
     runs-on: ubuntu-latest
     steps:
+      - name: Free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/.ghcup /usr/share/miniconda
+          df -h
+
       - uses: actions/checkout@v4
 
       - name: Fetch and patch FlClash
