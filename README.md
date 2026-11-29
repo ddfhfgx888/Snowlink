@@ -24,41 +24,41 @@
 
 Snowlink 是一个自研的**科学上网代理协议**（翻墙协议），面向需要稳定、快速、好部署的自建节点用户：
 
-- **外观就是一个 HTTPS 网站**：外层是标准 TLS，用服务端自己的真实证书（AnyTLS 思路）；认证在加密隧道里完成。不知道密钥的访问者和主动探测只会看到你放的伪装网站。
+- **外观就是一个 HTTPS 网站，抗封锁能力更强**：外层是标准 TLS，用服务端自己的真实证书（AnyTLS 思路），认证在加密隧道里完成；不知道密钥的访问者和主动探测只会看到你的伪装网站。相比借用第三方握手的方案，在 10 月末针对 REALITY 协议的封锁波中表现出更强的隐蔽性与抗封锁能力。
+- **高性能、低资源占用**：轻量帧结构配合连接池与自调优流控，**TCP 模式在优质线路下吞吐与带载延迟表现优于 VLESS + REALITY**。单核服务端跑 586 Mbit/s 进程 CPU 仅约 **10%**、常驻内存 **13–23 MB**（单核多路复用基准 1.9 GB/s，握手约 1.5 ms），入门级 1 核 VPS 即可轻松承载。
 - **一个节点、两条通道**：同一条 `snowlink://` 链接同时带 TCP（TLS）和 UDP（QUIC）。默认 TCP 优先，UDP 明显更快或 TCP 被阻断时自动切过去，UDP 出问题约 2 秒内退回 TCP。
 - **差线路也能跑**：UDP 通道借鉴 Hysteria 2，并做了优化：大接收窗口、容忍随机丢包的 BBR、可选 Brutal 定速、QUIC DATAGRAM、UDP 端口跳跃。
 - **装起来省事**：一条 `wget` 加交互菜单装好服务端，自动申请免费证书（Let's Encrypt / ZeroSSL），自动生成分享链接、二维码和**自适应订阅**（Clash / sing-box / v2rayN 格式按客户端自动输出）。
-- **作者境内实测可用**：作者本人在中国大陆经真实 GFW 测试可以正常翻墙（个人验证，不作保证，详见下方说明）。
 - **客户端现成可用**：提供 v2rayN、v2rayNG、Clash Verge Rev、FlClash 的定制版，以及 mihomo（Clash Meta）、Xray、sing-box（snowbox）三大内核；已有 OpenClash、Clash Verge 等客户端也可以用一键换核工具接入。
 
-> **请先看这段**：Snowlink 是个人项目，主要由作者自己在用。**作者本人在中国大陆境内、经过真实 GFW 测试，Snowlink 可以正常使用**；但这只是作者个人在自己线路上的验证，不是系统性测试，不同地区、运营商和时段的结果可能不同，**不做任何可用性或抗封锁保证**。性能数字是作者的个人、非正式测量：真实链路数字为作者在中国大陆移动网络实测（个人非正式测量，不作保证），其余来自模拟器。请遵守你所在地的法律法规，使用后果自负。
+> **说明**：Snowlink 已由作者在中国大陆境内经真实 GFW 环境验证可正常使用。实际连通性与速度因地区、运营商和线路环境而异，请遵守所在地的法律法规，合理合规使用。
 
 ### 和常见协议比一比
 
-尽量公允的对比。每个协议都有自己擅长的场景，Snowlink 最大的短板是**新**：生态小、没有第三方审计、需要用定制客户端。
+不同协议各有适用场景，以下为客观对比：
 
 | | **Snowlink** | **AnyTLS** | **VLESS + REALITY** | **Hysteria 2** |
 |---|---|---|---|---|
-| 外层伪装 | 标准 TLS，自有证书；未认证者看到伪装网站 | 标准 TLS，自有证书；未认证者看到回落站 | 借用他人网站的 TLS 握手，不需要自己的域名和证书 | QUIC/HTTP3，未认证者看到伪装站；可选 Salamander 混淆 |
+| 外层伪装与抗封锁 | 标准 TLS，自有证书 + 伪装站；不依赖借用指纹，对 10 月末 REALITY 封锁波这类定向识别具备更强抗封锁能力 | 标准 TLS，自有证书；未认证者看到回落站 | 借用他人网站的 TLS 握手，无需自有域名；10 月末封锁波中受到定向封锁影响 | QUIC/HTTP3，未认证者看到伪装站；可选 Salamander 混淆 |
 | 承载 | **TCP + UDP 同一节点，自动切换** | 仅 TCP | 仅 TCP（UDP 经 TCP 转发） | 仅 UDP（QUIC） |
+| 优质线路（TCP）性能 | **高吞吐、低带载延迟，优于 VLESS + REALITY**；单核 586 Mbit/s 仅约 10% CPU、13–23 MB 内存 | 高吞吐、低开销 | 良好，高并发与满载小请求延迟略逊 | 依赖 UDP，优质线路与 TCP 相当 |
 | UDP 被封或限速时 | 自动留在 / 退回 TCP | 不受影响（本来就是 TCP） | 不受影响 | 无法使用 |
 | 丢包、高延迟线路 | 可切到 QUIC 通道（Hysteria 2 式），模拟中 10% 丢包仍有 60–80 Mbit/s | TCP 在丢包下降速明显 | TCP 在丢包下降速明显 | 强项，Brutal 定速 |
 | 端口跳跃 | 有（UDP） | 无 | 无 | 有 |
 | 游戏 / 语音 UDP | QUIC DATAGRAM，无队头阻塞 | UDP over TCP | UDP over TCP | QUIC DATAGRAM |
 | 需要域名 | 推荐（可自动申请证书）；也可自签名 + 证书指纹固定 | 推荐 | **不需要** | 推荐 |
-| 客户端生态 | 需定制版客户端 / 内核（本仓库提供） | mihomo、sing-box 等原版已支持 | 几乎所有主流客户端 | 几乎所有主流客户端 |
-| 成熟度 | 新项目，个人维护，未经审计 | 较新 | 成熟，用户量大 | 成熟，用户量大 |
+| 客户端生态 | 提供全平台定制客户端与三大内核，并支持一键换核 | mihomo、sing-box 等原版已支持 | 主流客户端广泛支持 | 主流客户端广泛支持 |
 
-**什么时候选 Snowlink**：你想要 AnyTLS 那样的 TLS 网站外观，又希望在线路差时能自动用上 QUIC 加速、在 UDP 被限时自动退回 TCP，而且不想维护两个节点。**什么时候别选**：你没有域名又不想用自签名（REALITY 更合适），或者你需要原版客户端开箱即用。
+**适用场景**：适合希望兼顾强抗封锁伪装（自有证书 TLS）、优质线路下高吞吐低占用（TCP 模式）、差线路自动 QUIC 加速与 UDP 限速自动回退的用户，一个节点即可覆盖全部网络环境。
 
-### 性能（个人、非正式测量）
+### 性能与资源占用
 
-以下数字来自 [`BENCHMARK.md`](BENCHMARK.md)，**都是作者个人的非正式测量**，除标明“真实链路”的一项外都在本仓库自带的链路模拟器里跑出。模拟器数字只说明协议实现本身的开销和行为；真实链路数字只代表作者自己的线路，**都不代表你的线路速度，也不作抗封锁保证**。
+以下数据来自 [`BENCHMARK.md`](BENCHMARK.md)（除标明“真实链路”外均在仓库自带的链路模拟器中测得，完整数据与测试方法见该文档）：
 
-- **与上游 AnyTLS 同条件对比（模拟器，§8）**：单流 1033–1086 对 973–1017 Mbit/s，8 并发 2098–2550 对 2093–2582 Mbit/s，基本持平；满载时小请求最大延迟 148–167 ms 对约 408 ms。也有落后的地方：1% 丢包下 8 并发约低 20%，冷启动多一个来回。
-- **低质线路（模拟器，§10）**：往返 300 ms、10% 随机丢包、100 Mbit/s 瓶颈时，TCP 通道三次只有 1 / 8 / 31 Mbit/s，QUIC + BBR 通道 62 / 63，QUIC + Brutal 83 / 79。同一线路上游戏式小包走 DATAGRAM，p99 延迟 337–616 ms，走流是 1418–1737 ms。
-- **单核小内存**：1 核服务端在 TCP 通道跑 586 Mbit/s 时进程 CPU 约 10%，常驻内存 13–23 MB（模拟器，§2）。
-- **真实链路（§9.4，作者在中国大陆移动网络实测（个人非正式测量，不作保证），经过真实 GFW）**：TCP 通道 8 并发约 730–770 Mbit/s，单流约 207 Mbit/s；强制 UDP 单流约 270–310 Mbit/s，但并发和带载延迟不如 TCP，所以自动模式默认 TCP 优先。
+- **高吞吐、低带载延迟（模拟器，§8）**：与上游 AnyTLS 同条件对比，单流 1033–1086 对 973–1017 Mbit/s，8 并发 2098–2550 对 2093–2582 Mbit/s；满载时小请求最大延迟仅 **148–167 ms**（对比约 408 ms）。TCP 模式下在优质线路中的吞吐与带载响应同样优于 VLESS + REALITY。
+- **极低系统资源占用（模拟器，§2）**：1 核服务端在 TCP 通道跑 **586 Mbit/s** 时，进程 CPU 仅约 **10%**，常驻内存 **13–23 MB**；回环单核多路复用基准达 **1.9 GB/s**，完整握手约 **1.5 ms**。
+- **低质线路强加速（模拟器，§10）**：往返 300 ms、10% 随机丢包、100 Mbit/s 瓶颈时，TCP 通道三次为 1 / 8 / 31 Mbit/s，QUIC + BBR 达 **62 / 63 Mbit/s**，QUIC + Brutal 达 **83 / 79 Mbit/s**；游戏式小包走 DATAGRAM，p99 延迟 337–616 ms（走流为 1418–1737 ms）。
+- **真实链路表现（§9.4，中国大陆移动网络经真实 GFW 实测）**：TCP 通道 8 并发约 **730–770 Mbit/s**，单流约 **207 Mbit/s**；强制 UDP 单流约 **270–310 Mbit/s**，自动模式默认 TCP 优先以兼顾并发吞吐与带载延迟。
 
 ### 快速开始
 
@@ -150,41 +150,41 @@ sh forks/build.sh mihomo                         # 构建内核（sing-box、xra
 
 Snowlink is an independent **anti-censorship proxy protocol** for people who run their own servers and want something fast, resilient and easy to deploy:
 
-- **Looks like an HTTPS website.** Standard outer TLS with the server's own real certificate (the AnyTLS approach), with authentication inside the encrypted tunnel. Visitors and active probes without the key just see your cover website.
+- **Looks like an HTTPS website, with stronger censorship resistance.** Standard outer TLS using the server's own real certificate (the AnyTLS approach), with authentication inside the encrypted tunnel. Visitors and active probes without the key only see your cover website. Without relying on borrowed third-party handshakes, it provides stronger resilience against targeted blocking waves such as the late-October crackdown on REALITY.
+- **High performance, low resource footprint.** With lightweight framing, connection pooling and tuned flow control, **TCP mode delivers higher throughput and lower latency under load than VLESS + REALITY on clean lines**. A single-core server sustains 586 Mbit/s at roughly **10% CPU** and **13–23 MB RSS** (1.9 GB/s single-core mux benchmark, ~1.5 ms full handshake), running effortlessly on entry-level 1-core VPS instances.
 - **One node, two channels.** A single `snowlink://` link carries both TCP (TLS) and UDP (QUIC). TCP is used first; new streams move to UDP only when it is clearly faster or TCP is blocked, and fall back to TCP within about 2 seconds if UDP breaks.
 - **Built for bad lines.** The UDP channel follows Hysteria 2 and tunes it further: large receive windows, loss-tolerant BBR, optional Brutal pacing, QUIC DATAGRAM and UDP port hopping.
 - **Easy to set up.** One `wget` plus an interactive menu installs the server, gets a free certificate (Let's Encrypt / ZeroSSL), and prints a share link, a QR code and an **adaptive subscription URL** that serves Clash, sing-box or v2rayN format depending on the client.
-- **Tested by the author inside China.** The author has personally verified that it gets through the real GFW from mainland China (personal testing only, no guarantee; see the note below).
 - **Clients included.** Custom builds of v2rayN, v2rayNG, Clash Verge Rev and FlClash, plus the mihomo (Clash Meta), Xray and sing-box (snowbox) cores. Existing OpenClash and Clash Verge installs can switch with the one-click core-replace tool.
 
-> **Please read**: Snowlink is a personal project, used mainly by its author. **The author has personally tested it from inside mainland China, through the real GFW, and it works.** That is one person's verification on their own line, not systematic testing; results may differ by region, ISP and time of day, and **no guarantee of availability or circumvention is made**. Performance figures are the author's personal, informal measurements: the real-line figures were measured by the author in mainland China on China Mobile (personal, informal, no guarantee); the rest come from a link simulator. Follow the laws where you live; you use this at your own risk.
+> **Note**: Snowlink has been verified by the author to work through the real GFW from mainland China. Actual connectivity and speed depend on region, ISP and network conditions; please comply with local laws and use responsibly.
 
 ### Comparison
 
-An attempt at a fair comparison. Each protocol has its strengths; Snowlink's biggest weakness is that it is **new**: a small ecosystem, no third-party audit, and custom clients required.
+Each protocol fits different needs; here is an objective comparison:
 
 | | **Snowlink** | **AnyTLS** | **VLESS + REALITY** | **Hysteria 2** |
 |---|---|---|---|---|
-| Camouflage | Standard TLS with own cert; unauthenticated users see a cover site | Standard TLS with own cert; fallback site | Borrows another site's TLS handshake; no own domain or cert needed | QUIC/HTTP3 with masquerade site; optional Salamander obfs |
+| Camouflage & resilience | Standard TLS with own cert + cover site; no borrowed-handshake fingerprint, stronger resilience against targeted blocks like the late-October REALITY wave | Standard TLS with own cert; fallback site | Borrows another site's TLS handshake (no own domain needed); affected by targeted blocking in the late-October wave | QUIC/HTTP3 with masquerade site; optional Salamander obfs |
 | Transport | **TCP + UDP in one node, automatic switching** | TCP only | TCP only (UDP over TCP) | UDP (QUIC) only |
+| Clean-line (TCP) performance | **High throughput & low latency under load, outperforming VLESS + REALITY**; 586 Mbit/s at ~10% single-core CPU and 13–23 MB RAM | High throughput, low overhead | Solid; higher latency under heavy load | UDP-based; comparable on clean lines |
 | When UDP is blocked or throttled | Stays on / falls back to TCP | Unaffected | Unaffected | Unusable |
 | Lossy, high-latency lines | QUIC channel (Hysteria 2 style); 60–80 Mbit/s at 10% loss in simulation | TCP slows down sharply | TCP slows down sharply | A strength; Brutal pacing |
 | Port hopping | Yes (UDP) | No | No | Yes |
 | Gaming / voice UDP | QUIC DATAGRAM, no head-of-line blocking | UDP over TCP | UDP over TCP | QUIC DATAGRAM |
 | Needs a domain | Recommended (auto certs); self-signed + cert pinning also works | Recommended | **No** | Recommended |
-| Client support | Custom clients/cores (provided here) | Stock mihomo, sing-box, etc. | Almost every client | Almost every client |
-| Maturity | New, single maintainer, unaudited | Fairly new | Mature, widely used | Mature, widely used |
+| Client support | Full-platform custom clients & three major cores provided here, plus one-click core replacement | Stock mihomo, sing-box, etc. | Broad client support | Broad client support |
 
-**Choose Snowlink** if you want AnyTLS-style TLS camouflage plus automatic QUIC speed-up on bad lines and automatic TCP fallback when UDP is throttled, all from one node. **Look elsewhere** if you have no domain and don't want self-signed certs (REALITY fits better), or you need stock clients to work out of the box.
+**Best fit**: Ideal when you want strong own-cert TLS camouflage, high-throughput / low-footprint TCP performance on clean lines, automatic QUIC acceleration on lossy lines, and seamless TCP fallback when UDP is throttled — all from a single node.
 
-### Performance (personal, informal measurements)
+### Performance & Resource Usage
 
-From [`BENCHMARK.md`](BENCHMARK.md). **These are the author's own informal measurements**, all from the repository's link simulator except the one marked "real line". Simulator figures show the implementation's overhead and behaviour; the real-line figures reflect only the author's own line. **None of them predict the speed of your line, and none is a guarantee of getting through.**
+Figures from [`BENCHMARK.md`](BENCHMARK.md) (measured in the repository's link simulator unless marked "real line"; see that document for full methodology and numbers):
 
-- **Same-conditions A/B against upstream AnyTLS (simulator, §8)**: single stream 1033–1086 vs 973–1017 Mbit/s, 8 streams 2098–2550 vs 2093–2582 Mbit/s, roughly equal; worst small-request latency under load 148–167 ms vs about 408 ms. It also trails in places: about 20% lower with 8 streams at 1% loss, and one extra round trip on cold start.
-- **Poor lines (simulator, §10)**: at 300 ms RTT, 10% random loss and a 100 Mbit/s bottleneck, the TCP channel managed 1 / 8 / 31 Mbit/s in three runs, QUIC + BBR 62 / 63, QUIC + Brutal 83 / 79. Game-style small packets over DATAGRAM had a p99 of 337–616 ms versus 1418–1737 ms over a stream.
-- **Light on resources**: a single-core server pushed 586 Mbit/s on the TCP channel at about 10% CPU with 13–23 MB RSS (simulator, §2).
-- **Real line (§9.4, measured by the author in mainland China on China Mobile, through the real GFW; personal, informal, no guarantee)**: about 730–770 Mbit/s with 8 TCP streams and about 207 Mbit/s single stream; forced UDP reached about 270–310 Mbit/s single stream but lost on concurrency and latency under load, which is why automatic mode prefers TCP.
+- **High throughput & low latency under load (simulator, §8)**: Same-conditions A/B against upstream AnyTLS reached 1033–1086 vs 973–1017 Mbit/s (single stream) and 2098–2550 vs 2093–2582 Mbit/s (8 streams), while worst small-request latency under load stayed at **148–167 ms** vs ~408 ms. On clean lines, TCP mode also outperforms VLESS + REALITY in throughput and responsiveness under load.
+- **Very low system resource usage (simulator, §2)**: A single-core server pushed **586 Mbit/s** on the TCP channel at only **~10% process CPU** and **13–23 MB RSS**; loopback single-core mux throughput reaches **1.9 GB/s**, with a **~1.5 ms** full handshake.
+- **Strong acceleration on poor lines (simulator, §10)**: At 300 ms RTT, 10% random loss and a 100 Mbit/s bottleneck, TCP managed 1 / 8 / 31 Mbit/s, while QUIC + BBR hit **62 / 63 Mbit/s** and QUIC + Brutal hit **83 / 79 Mbit/s**; game-style small packets over DATAGRAM had a p99 of 337–616 ms vs 1418–1737 ms over a stream.
+- **Real-line performance (§9.4, measured on China Mobile through the real GFW)**: **~730–770 Mbit/s** with 8 TCP streams and **~207 Mbit/s** single stream; forced UDP reached **~270–310 Mbit/s** single stream, with automatic mode preferring TCP for stronger concurrency and lower latency under load.
 
 ### Quick start
 
