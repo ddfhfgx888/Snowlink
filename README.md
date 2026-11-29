@@ -31,7 +31,7 @@ snowlink 是一个自研的**科学上网代理协议**（翻墙协议），面�
 - **作者境内实测可用**：作者本人在中国大陆经真实 GFW 测试可以正常翻墙（个人验证，不作保证，详见下方说明）。
 - **客户端现成可用**：提供 v2rayN、v2rayNG、Clash Verge Rev、FlClash 的定制版，以及 mihomo（Clash Meta）、Xray、sing-box（snowbox）三大内核；已有 OpenClash、Clash Verge 等客户端也可以用一键换核工具接入。
 
-> **请先看这段**：snowlink 是个人项目，主要由作者自己在用。**作者本人在中国大陆境内、经过真实 GFW 测试，snowlink 可以正常使用**；但这只是作者个人在自己线路上的验证，不是系统性测试，不同地区、运营商和时段的结果可能不同，**不做任何可用性或抗封锁保证**。性能数字是作者的个人、非正式测量，多数来自模拟器。请遵守你所在地的法律法规，使用后果自负。
+> **请先看这段**：snowlink 是个人项目，主要由作者自己在用。**作者本人在中国大陆境内、经过真实 GFW 测试，snowlink 可以正常使用**；但这只是作者个人在自己线路上的验证，不是系统性测试，不同地区、运营商和时段的结果可能不同，**不做任何可用性或抗封锁保证**。性能数字是作者的个人、非正式测量：真实链路数字为作者在中国大陆移动网络实测（个人非正式测量，不作保证），其余来自模拟器。请遵守你所在地的法律法规，使用后果自负。
 
 ### 和常见协议比一比
 
@@ -53,12 +53,12 @@ snowlink 是一个自研的**科学上网代理协议**（翻墙协议），面�
 
 ### 性能（个人、非正式测量）
 
-以下数字来自 [`BENCHMARK.md`](BENCHMARK.md)，**都是作者个人的非正式测量**，大多在本仓库自带的链路模拟器里跑出，只说明协议实现本身的开销和行为，**不代表你的线路速度，也不说明对真实 GFW 的效果**。
+以下数字来自 [`BENCHMARK.md`](BENCHMARK.md)，**都是作者个人的非正式测量**，除标明“真实链路”的一项外都在本仓库自带的链路模拟器里跑出。模拟器数字只说明协议实现本身的开销和行为；真实链路数字只代表作者自己的线路，**都不代表你的线路速度，也不作抗封锁保证**。
 
 - **与上游 AnyTLS 同条件对比（模拟器，§8）**：单流 1033–1086 对 973–1017 Mbit/s，8 并发 2098–2550 对 2093–2582 Mbit/s，基本持平；满载时小请求最大延迟 148–167 ms 对约 408 ms。也有落后的地方：1% 丢包下 8 并发约低 20%，冷启动多一个来回。
 - **低质线路（模拟器，§10）**：往返 300 ms、10% 随机丢包、100 Mbit/s 瓶颈时，TCP 通道三次只有 1 / 8 / 31 Mbit/s，QUIC + BBR 通道 62 / 63，QUIC + Brutal 83 / 79。同一线路上游戏式小包走 DATAGRAM，p99 延迟 337–616 ms，走流是 1418–1737 ms。
 - **单核小内存**：1 核服务端在 TCP 通道跑 586 Mbit/s 时进程 CPU 约 10%，常驻内存 13–23 MB（模拟器，§2）。
-- **真实链路（§9.4）**：作者自己的宽带直连境外 VPS，TCP 通道 8 并发约 730–770 Mbit/s，单流约 207 Mbit/s；强制 UDP 单流约 270–310 Mbit/s，但并发和带载延迟不如 TCP，所以自动模式默认 TCP 优先。
+- **真实链路（§9.4，作者在中国大陆移动网络实测（个人非正式测量，不作保证），经过真实 GFW）**：TCP 通道 8 并发约 730–770 Mbit/s，单流约 207 Mbit/s；强制 UDP 单流约 270–310 Mbit/s，但并发和带载延迟不如 TCP，所以自动模式默认 TCP 优先。
 
 ### 快速开始
 
@@ -157,7 +157,7 @@ snowlink is an independent **anti-censorship proxy protocol** for people who run
 - **Tested by the author inside China.** The author has personally verified that it gets through the real GFW from mainland China (personal testing only, no guarantee; see the note below).
 - **Clients included.** Custom builds of v2rayN, v2rayNG, Clash Verge Rev and FlClash, plus the mihomo (Clash Meta), Xray and sing-box (snowbox) cores. Existing OpenClash and Clash Verge installs can switch with the one-click core-replace tool.
 
-> **Please read**: snowlink is a personal project, used mainly by its author. **The author has personally tested it from inside mainland China, through the real GFW, and it works.** That is one person's verification on their own line, not systematic testing; results may differ by region, ISP and time of day, and **no guarantee of availability or circumvention is made**. Performance figures are the author's personal, informal measurements, mostly from a link simulator. Follow the laws where you live; you use this at your own risk.
+> **Please read**: snowlink is a personal project, used mainly by its author. **The author has personally tested it from inside mainland China, through the real GFW, and it works.** That is one person's verification on their own line, not systematic testing; results may differ by region, ISP and time of day, and **no guarantee of availability or circumvention is made**. Performance figures are the author's personal, informal measurements: the real-line figures were measured by the author in mainland China on China Mobile (personal, informal, no guarantee); the rest come from a link simulator. Follow the laws where you live; you use this at your own risk.
 
 ### Comparison
 
@@ -179,12 +179,12 @@ An attempt at a fair comparison. Each protocol has its strengths; snowlink's big
 
 ### Performance (personal, informal measurements)
 
-From [`BENCHMARK.md`](BENCHMARK.md). **These are the author's own informal measurements**, mostly from the repository's link simulator. They show the implementation's overhead and behaviour, **not the speed of your line, and nothing about real-world GFW behaviour**.
+From [`BENCHMARK.md`](BENCHMARK.md). **These are the author's own informal measurements**, all from the repository's link simulator except the one marked "real line". Simulator figures show the implementation's overhead and behaviour; the real-line figures reflect only the author's own line. **None of them predict the speed of your line, and none is a guarantee of getting through.**
 
 - **Same-conditions A/B against upstream AnyTLS (simulator, §8)**: single stream 1033–1086 vs 973–1017 Mbit/s, 8 streams 2098–2550 vs 2093–2582 Mbit/s, roughly equal; worst small-request latency under load 148–167 ms vs about 408 ms. It also trails in places: about 20% lower with 8 streams at 1% loss, and one extra round trip on cold start.
 - **Poor lines (simulator, §10)**: at 300 ms RTT, 10% random loss and a 100 Mbit/s bottleneck, the TCP channel managed 1 / 8 / 31 Mbit/s in three runs, QUIC + BBR 62 / 63, QUIC + Brutal 83 / 79. Game-style small packets over DATAGRAM had a p99 of 337–616 ms versus 1418–1737 ms over a stream.
 - **Light on resources**: a single-core server pushed 586 Mbit/s on the TCP channel at about 10% CPU with 13–23 MB RSS (simulator, §2).
-- **Real line (§9.4)**: the author's own broadband straight to an overseas VPS: about 730–770 Mbit/s with 8 TCP streams and about 207 Mbit/s single stream; forced UDP reached about 270–310 Mbit/s single stream but lost on concurrency and latency under load, which is why automatic mode prefers TCP.
+- **Real line (§9.4, measured by the author in mainland China on China Mobile, through the real GFW; personal, informal, no guarantee)**: about 730–770 Mbit/s with 8 TCP streams and about 207 Mbit/s single stream; forced UDP reached about 270–310 Mbit/s single stream but lost on concurrency and latency under load, which is why automatic mode prefers TCP.
 
 ### Quick start
 
