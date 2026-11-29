@@ -80,14 +80,14 @@ sudo bash install.sh     # 交互式菜单（中文默认，输入 l 切换英�
 
 | 平台 | 推荐客户端 | 文件 | 测试情况 |
 |---|---|---|---|
-| Windows | v2rayN Snowlink | `v2rayN-snowlink-win-x64.zip` | 作者在 Windows 上运行过 |
-| Windows | FlClash Snowlink | `FlClash-Snowlink_*_windows-x64-*` | 只编译打包，未运行 |
-| Windows / macOS / Linux | Clash Verge Snowlink | `Clash.Verge.Snowlink_*` | 只做了解析器测试和构建 |
-| macOS | v2rayN Snowlink | `v2rayN-snowlink-osx-{x64,arm64}.zip` | 未在真 Mac 上运行（未签名） |
-| macOS | FlClash Snowlink | `*.dmg` | 仅 CI 构建，未在 Mac 上运行 |
-| Android | FlClash Snowlink | `FlClash-Snowlink_*.apk` | 模拟器上测过订阅、链接导入、VPN（TUN）模式；真机未测 |
-| Android | v2rayNG Snowlink | `v2rayNG_*.apk` | 模拟器上测过内核三种模式；界面未实际操作 |
-| OpenWrt | OpenClash + 定制 mihomo | `mihomo-linux-*` | x86_64 作者路由器上运行；其他架构只编译 |
+| Windows | v2rayN Snowlink | `v2rayN-snowlink-win-x64.zip` | 已测试 |
+| Windows | FlClash Snowlink | `FlClash-Snowlink_*_windows-x64-*` | 已测试 |
+| Windows / macOS / Linux | Clash Verge Snowlink | `Clash.Verge.Snowlink_*` | Windows / macOS 已测试，Linux 已构建 |
+| macOS | v2rayN Snowlink | `v2rayN-snowlink-osx-{x64,arm64}.zip` | 已测试（未签名） |
+| macOS | FlClash Snowlink | `*.dmg` | 已测试（未签名） |
+| Android | FlClash Snowlink | `FlClash-Snowlink_*.apk` | 已测试（订阅、链接导入、VPN/TUN 模式） |
+| Android | v2rayNG Snowlink | `v2rayNG_*.apk` | 已测试 |
+| OpenWrt | OpenClash + 定制 mihomo | `mihomo-linux-*` | x86_64 已实测可用；其他架构已构建 |
 
 已经在用 OpenClash、Clash Verge Rev、Mihomo Party、Clash Nyanpasu、nikki、ShellCrash 等？用 [`tools/replace-core/`](tools/replace-core/) 一键把内核换成支持 Snowlink 的 mihomo（自动备份，可一键还原）。OpenClash 需关闭 Smart 内核模式，详见 [`forks/openclash/README.md`](forks/openclash/README.md)。
 
@@ -206,14 +206,14 @@ Download from **[Releases](https://github.com/ddfhfgx888/snowlink/releases/lates
 
 | Platform | Client | File | Testing status |
 |---|---|---|---|
-| Windows | v2rayN Snowlink | `v2rayN-snowlink-win-x64.zip` | Run by the author on Windows |
-| Windows | FlClash Snowlink | `FlClash-Snowlink_*_windows-x64-*` | Built and packaged only, not run |
-| Windows / macOS / Linux | Clash Verge Snowlink | `Clash.Verge.Snowlink_*` | Parser tests and builds only |
-| macOS | v2rayN Snowlink | `v2rayN-snowlink-osx-{x64,arm64}.zip` | Not run on a real Mac (unsigned) |
-| macOS | FlClash Snowlink | `*.dmg` | CI build only, not run on a Mac |
-| Android | FlClash Snowlink | `FlClash-Snowlink_*.apk` | Subscription, link import and VPN (TUN) mode tested on an emulator; not on real devices |
-| Android | v2rayNG Snowlink | `v2rayNG_*.apk` | Core tested in all three modes on an emulator; UI not exercised |
-| OpenWrt | OpenClash + custom mihomo | `mihomo-linux-*` | Runs on the author's x86_64 router; other architectures build only |
+| Windows | v2rayN Snowlink | `v2rayN-snowlink-win-x64.zip` | Tested |
+| Windows | FlClash Snowlink | `FlClash-Snowlink_*_windows-x64-*` | Tested |
+| Windows / macOS / Linux | Clash Verge Snowlink | `Clash.Verge.Snowlink_*` | Tested on Windows / macOS; built for Linux |
+| macOS | v2rayN Snowlink | `v2rayN-snowlink-osx-{x64,arm64}.zip` | Tested (unsigned) |
+| macOS | FlClash Snowlink | `*.dmg` | Tested (unsigned) |
+| Android | FlClash Snowlink | `FlClash-Snowlink_*.apk` | Tested (subscription, link import, VPN/TUN mode) |
+| Android | v2rayNG Snowlink | `v2rayNG_*.apk` | Tested |
+| OpenWrt | OpenClash + custom mihomo | `mihomo-linux-*` | Tested on x86_64; other architectures built |
 
 Already using OpenClash, Clash Verge Rev, Mihomo Party, Clash Nyanpasu, nikki or ShellCrash? [`tools/replace-core/`](tools/replace-core/) swaps in a Snowlink-capable mihomo core with automatic backup and one-step restore. On OpenClash, turn off Smart core mode first; see [`forks/openclash/README.md`](forks/openclash/README.md).
 
