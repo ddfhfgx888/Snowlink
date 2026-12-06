@@ -105,6 +105,8 @@ func handle(c *snowlink.Client, conn net.Conn) {
 }
 
 func socksHandshake(c net.Conn) (string, error) {
+	c.SetDeadline(time.Now().Add(15 * time.Second))
+	defer c.SetDeadline(time.Time{})
 	b := make([]byte, 262)
 	if _, err := io.ReadFull(c, b[:2]); err != nil || b[0] != 5 {
 		return "", errors.New("not socks5")
@@ -112,26 +114,41 @@ func socksHandshake(c net.Conn) (string, error) {
 	if _, err := io.ReadFull(c, b[:b[1]]); err != nil {
 		return "", err
 	}
-	c.Write([]byte{5, 0})
-	if _, err := io.ReadFull(c, b[:4]); err != nil || b[1] != 1 {
+	if _, err := c.Write([]byte{5, 0}); err != nil {
+		return "", err
+	}
+	if _, err := io.ReadFull(c, b[:4]); err != nil || b[0] != 5 || b[1] != 1 {
 		return "", errors.New("only CONNECT")
 	}
 	var host string
 	switch b[3] {
 	case 1:
-		io.ReadFull(c, b[:4])
+		if _, err := io.ReadFull(c, b[:4]); err != nil {
+			return "", err
+		}
 		host = net.IP(b[:4]).String()
 	case 4:
-		io.ReadFull(c, b[:16])
+		if _, err := io.ReadFull(c, b[:16]); err != nil {
+			return "", err
+		}
 		host = net.IP(b[:16]).String()
 	case 3:
-		io.ReadFull(c, b[:1])
+		if _, err := io.ReadFull(c, b[:1]); err != nil {
+			return "", err
+		}
 		l := int(b[0])
-		io.ReadFull(c, b[:l])
+		if l == 0 {
+			return "", errors.New("empty domain")
+		}
+		if _, err := io.ReadFull(c, b[:l]); err != nil {
+			return "", err
+		}
 		host = string(b[:l])
 	default:
 		return "", fmt.Errorf("atyp %d", b[3])
 	}
-	io.ReadFull(c, b[:2])
+	if _, err := io.ReadFull(c, b[:2]); err != nil {
+		return "", err
+	}
 	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(b[:2])))), nil
 }

@@ -44,8 +44,10 @@ type Stream struct {
 	hedge  uint64
 
 	mu sync.Mutex
-	// receive side
+	// receive side (ring buffer)
 	rbuf      []chunk
+	rhead     int
+	rcount    int
 	rlen      int
 	rwin      uint32 // current window size
 	rconsumed uint32 // consumed since last update
@@ -68,6 +70,7 @@ type Stream struct {
 	synSent    bool
 	synTimer   *time.Timer
 	synAcked   bool
+	synClosed  bool
 	synCh      chan struct{}
 	gotData    bool
 	innerPads  int
@@ -143,6 +146,48 @@ func (st *Stream) notifyWrite() { notify(st.writeCh) }
 
 // ---- receive path ----
 
+func (st *Stream) pushChunkLocked(c chunk) {
+	if st.rcount == len(st.rbuf) {
+		newCap := len(st.rbuf) * 2
+		if newCap < 8 {
+			newCap = 8
+		}
+		nb := make([]chunk, newCap)
+		if st.rcount > 0 {
+			tail := len(st.rbuf) - st.rhead
+			if tail >= st.rcount {
+				copy(nb, st.rbuf[st.rhead:st.rhead+st.rcount])
+			} else {
+				copy(nb, st.rbuf[st.rhead:])
+				copy(nb[tail:], st.rbuf[:st.rcount-tail])
+			}
+		}
+		st.rbuf = nb
+		st.rhead = 0
+	}
+	idx := (st.rhead + st.rcount) % len(st.rbuf)
+	st.rbuf[idx] = c
+	st.rcount++
+}
+
+func (st *Stream) peekChunkLocked() *chunk {
+	return &st.rbuf[st.rhead]
+}
+
+func (st *Stream) popChunkLocked() chunk {
+	c := st.rbuf[st.rhead]
+	st.rbuf[st.rhead] = chunk{}
+	st.rhead++
+	if st.rhead == len(st.rbuf) {
+		st.rhead = 0
+	}
+	st.rcount--
+	if st.rcount == 0 {
+		st.rhead = 0
+	}
+	return c
+}
+
 func (st *Stream) push(buf *[]byte, n int) error {
 	st.mu.Lock()
 	st.rtotal += uint64(n)
@@ -158,7 +203,7 @@ func (st *Stream) push(buf *[]byte, n int) error {
 		return nil
 	}
 	st.gotData = true
-	st.rbuf = append(st.rbuf, chunk{buf: buf, end: n})
+	st.pushChunkLocked(chunk{buf: buf, end: n})
 	st.rlen += n
 	st.mu.Unlock()
 	st.notifyRead()
@@ -262,15 +307,14 @@ func (st *Stream) Read(p []byte) (int, error) {
 		st.mu.Lock()
 		if st.rlen > 0 {
 			n := 0
-			for n < len(p) && len(st.rbuf) > 0 {
-				c := &st.rbuf[0]
+			for n < len(p) && st.rcount > 0 {
+				c := st.peekChunkLocked()
 				k := copy(p[n:], (*c.buf)[c.off:c.end])
 				n += k
 				c.off += k
 				if c.off == c.end {
 					pool.Put(c.buf)
-					st.rbuf[0] = chunk{}
-					st.rbuf = st.rbuf[1:]
+					st.popChunkLocked()
 				}
 			}
 			st.rlen -= n
@@ -307,24 +351,25 @@ func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 	var total int64
 	for {
 		st.mu.Lock()
-		if len(st.rbuf) > 0 {
-			c := st.rbuf[0]
-			st.rbuf[0] = chunk{}
-			st.rbuf = st.rbuf[1:]
+		if st.rcount > 0 {
+			c := st.popChunkLocked()
 			n := c.end - c.off
 			st.rlen -= n
+			st.mu.Unlock()
+			k, err := w.Write((*c.buf)[c.off:c.end])
+			pool.Put(c.buf)
+			total += int64(k)
+			if err != nil {
+				st.sess.consumed(n)
+				st.Close()
+				return total, err
+			}
+			st.mu.Lock()
 			inc := st.afterReadLocked(n)
 			st.mu.Unlock()
 			st.sess.consumed(n)
 			if inc > 0 {
 				st.sess.windowUpdate(st.id, inc)
-			}
-			k, err := w.Write((*c.buf)[c.off:c.end])
-			pool.Put(c.buf)
-			total += int64(k)
-			if err != nil {
-				st.Close()
-				return total, err
 			}
 			continue
 		}
@@ -392,6 +437,10 @@ func (st *Stream) reserve(max int) (int, bool, error) {
 			st.mu.Unlock()
 			return 0, false, io.ErrClosedPipe
 		}
+		if !st.wdl.IsZero() && !time.Now().Before(st.wdl) {
+			st.mu.Unlock()
+			return 0, false, errDeadline
+		}
 		if st.credit > 0 && st.queued < st.sess.cfg.StreamQueue {
 			want := max
 			if int64(want) > st.credit {
@@ -435,35 +484,23 @@ func (st *Stream) unreserve(n int) {
 	st.sess.refundCredit(n)
 }
 
-// buildFrame returns a pooled buffer with room for SYN (if pending) and a data header.
-// It returns the buffer and the offset where data must be written.
-func (st *Stream) frameBuf() (*[]byte, int, []byte) {
-	buf := pool.Get()
+const synReserve = 300
+
+func (st *Stream) hasPendingSYN() bool {
 	st.mu.Lock()
-	syn := []byte(nil)
-	off := 0
-	if !st.synSent && st.synPayload != nil {
-		st.synSent = true
-		syn = st.synPayload
-		if st.synTimer != nil {
-			st.synTimer.Stop()
-		}
-		off = st.putSYN(*buf, syn)
-	}
+	p := !st.synSent && st.synPayload != nil
 	st.mu.Unlock()
-	return buf, off + frame.HeaderLen, syn
+	return p
 }
 
 func (st *Stream) maxChunk(hasSyn bool) int {
 	if hasSyn {
-		return frame.MaxPayload - 300
+		return frame.MaxPayload - synReserve
 	}
 	return frame.MaxPayload
 }
 
-func (st *Stream) innerPad(payload []byte) int {
-	st.mu.Lock()
-	defer st.mu.Unlock()
+func (st *Stream) innerPadLocked(payload []byte) int {
 	if st.innerPads <= 0 {
 		return 0
 	}
@@ -478,30 +515,38 @@ func (st *Stream) innerPad(payload []byte) int {
 	return 0
 }
 
-func (st *Stream) send(buf *[]byte, dataOff, n int, hi bool) error {
-	payload := (*buf)[dataOff : dataOff+n]
-	frame.PutHeader((*buf)[dataOff-frame.HeaderLen:], frame.Data, st.id, n)
-	pad := st.innerPad(payload)
-	st.sess.BytesOut.Add(uint64(n))
-	return st.sess.enqueue(wframe{buf: buf, n: dataOff + n, s: st, data: n, pad: pad}, hi)
-}
-
 // Write implements io.Writer.
 func (st *Stream) Write(p []byte) (int, error) {
 	written := 0
 	for written < len(p) {
-		buf, off, syn := st.frameBuf()
-		max := st.maxChunk(syn != nil)
+		max := st.maxChunk(st.hasPendingSYN())
 		if rem := len(p) - written; rem < max {
 			max = rem
 		}
 		n, hi, err := st.reserve(max)
 		if err != nil {
-			pool.Put(buf)
 			return written, err
 		}
-		copy((*buf)[off:], p[written:written+n])
-		if err := st.send(buf, off, n, hi); err != nil {
+		buf := pool.Get()
+		st.mu.Lock()
+		off := 0
+		if !st.synSent && st.synPayload != nil {
+			st.synSent = true
+			if st.synTimer != nil {
+				st.synTimer.Stop()
+				st.synTimer = nil
+			}
+			off = st.putSYN(*buf, st.synPayload)
+		}
+		dataOff := off + frame.HeaderLen
+		copy((*buf)[dataOff:], p[written:written+n])
+		frame.PutHeader((*buf)[off:], frame.Data, st.id, n)
+		pad := st.innerPadLocked((*buf)[dataOff : dataOff+n])
+		st.sess.BytesOut.Add(uint64(n))
+		// enqueue while holding st.mu so no concurrent CloseWrite/Write overtakes SYN or data
+		err = st.sess.enqueue(wframe{buf: buf, off: 0, n: dataOff + n, s: st, data: n, pad: pad}, hi)
+		st.mu.Unlock()
+		if err != nil {
 			return written, err
 		}
 		written += n
@@ -510,24 +555,25 @@ func (st *Stream) Write(p []byte) (int, error) {
 }
 
 // ReadFrom implements io.ReaderFrom: data is read straight into frame buffers.
-// Credit is reserved only after data arrived, so idle streams never hold
-// session credit while blocked in Read.
+// Credit is reserved only after data arrived, and synSent is never claimed
+// before r.Read returns (so server-speaks-first protocols never deadlock).
 func (st *Stream) ReadFrom(r io.Reader) (int64, error) {
 	var total int64
 	for {
-		buf, off, syn := st.frameBuf()
-		k, rerr := r.Read((*buf)[off : off+st.maxChunk(syn != nil)])
+		pending := st.hasPendingSYN()
+		readOff := frame.HeaderLen
+		maxRead := frame.MaxPayload
+		if pending {
+			readOff = synReserve
+			maxRead = frame.MaxPayload - synReserve
+		}
+		buf := pool.Get()
+		k, rerr := r.Read((*buf)[readOff : readOff+maxRead])
 		if k > 0 {
-			if err := st.sendBuffered(buf, off, k); err != nil {
+			if err := st.sendBuffered(buf, readOff, k); err != nil {
 				return total, err
 			}
 			total += int64(k)
-		} else if syn != nil {
-			st.mu.Lock()
-			st.queued++
-			hi := st.hiPrio
-			st.mu.Unlock()
-			st.sess.enqueue(wframe{buf: buf, n: off - frame.HeaderLen, s: st, data: 1}, hi)
 		} else {
 			pool.Put(buf)
 		}
@@ -548,15 +594,53 @@ func (st *Stream) sendBuffered(buf *[]byte, off, k int) error {
 			pool.Put(buf)
 			return err
 		}
-		if n == k {
-			return st.send(buf, off, n, hi)
+		var nb *[]byte
+		if n < k {
+			// move the tail to a fresh buffer, send the head (which may carry the SYN)
+			nb = pool.Get()
+			copy((*nb)[frame.HeaderLen:], (*buf)[off+n:off+k])
 		}
-		// move the tail to a fresh buffer, send the head (which may carry the SYN)
-		nb := pool.Get()
-		copy((*nb)[frame.HeaderLen:], (*buf)[off+n:off+k])
-		if err := st.send(buf, off, n, hi); err != nil {
-			pool.Put(nb)
+		st.mu.Lock()
+		start := off - frame.HeaderLen
+		if !st.synSent && st.synPayload != nil {
+			st.synSent = true
+			if st.synTimer != nil {
+				st.synTimer.Stop()
+				st.synTimer = nil
+			}
+			var synBuf [synReserve]byte
+			synLen := st.putSYN(synBuf[:], st.synPayload)
+			if start >= synLen {
+				start -= synLen
+				copy((*buf)[start:], synBuf[:synLen])
+			} else {
+				// fallback: enqueue SYN separately right before the data frame
+				sb := pool.Get()
+				copy(*sb, synBuf[:synLen])
+				st.queued++
+				if err := st.sess.enqueue(wframe{buf: sb, off: 0, n: synLen, s: st, data: 1}, hi); err != nil {
+					st.mu.Unlock()
+					pool.Put(buf)
+					if nb != nil {
+						pool.Put(nb)
+					}
+					return err
+				}
+			}
+		}
+		frame.PutHeader((*buf)[off-frame.HeaderLen:], frame.Data, st.id, n)
+		pad := st.innerPadLocked((*buf)[off : off+n])
+		st.sess.BytesOut.Add(uint64(n))
+		err = st.sess.enqueue(wframe{buf: buf, off: start, n: off + n - start, s: st, data: n, pad: pad}, hi)
+		st.mu.Unlock()
+		if err != nil {
+			if nb != nil {
+				pool.Put(nb)
+			}
 			return err
+		}
+		if nb == nil {
+			return nil
 		}
 		buf, off, k = nb, frame.HeaderLen, k-n
 	}
@@ -610,12 +694,17 @@ func (st *Stream) WaitSynAck(deadline time.Time) error {
 // SynAck tells the opener that the target is connected (server side).
 func (st *Stream) SynAck() { st.sess.control(frame.SYNACK, st.id, nil) }
 
-func (st *Stream) gotSynAck() {
-	st.mu.Lock()
-	if !st.synAcked {
-		st.synAcked = true
+func (st *Stream) closeSynChLocked() {
+	if !st.synClosed {
+		st.synClosed = true
 		close(st.synCh)
 	}
+}
+
+func (st *Stream) gotSynAck() {
+	st.mu.Lock()
+	st.synAcked = true
+	st.closeSynChLocked()
 	st.mu.Unlock()
 }
 
@@ -687,24 +776,35 @@ func (st *Stream) Reset(code byte, msg string) error {
 	return nil
 }
 
-// drop sets a terminal error and releases buffered data.
+// drop sets a terminal error and releases buffered data and active timers.
 func (st *Stream) drop(err error) {
 	st.mu.Lock()
 	if st.err == nil {
 		st.err = err
 	}
-	bufs := st.rbuf
-	n := st.rlen
-	st.rbuf = nil
-	st.rlen = 0
-	if !st.synAcked {
-		st.synAcked = false
-		select {
-		case <-st.synCh:
-		default:
-			close(st.synCh)
+	var bufs []chunk
+	if st.rcount > 0 {
+		bufs = make([]chunk, 0, st.rcount)
+		for st.rcount > 0 {
+			bufs = append(bufs, st.popChunkLocked())
 		}
 	}
+	st.rbuf = nil
+	n := st.rlen
+	st.rlen = 0
+	if st.synTimer != nil {
+		st.synTimer.Stop()
+		st.synTimer = nil
+	}
+	if st.rtimer != nil {
+		st.rtimer.Stop()
+		st.rtimer = nil
+	}
+	if st.wtimer != nil {
+		st.wtimer.Stop()
+		st.wtimer = nil
+	}
+	st.closeSynChLocked()
 	st.mu.Unlock()
 	for _, c := range bufs {
 		pool.Put(c.buf)

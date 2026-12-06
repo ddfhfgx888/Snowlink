@@ -33,14 +33,14 @@ func ParseURI(s string) (ClientConfig, error) {
 	}
 	q := u.Query()
 	if v := q.Get("ports"); v != "" {
-		ps, err := parsePorts(v)
+		ps, err := parsePortsLimit(v, MaxTCPPorts)
 		if err != nil {
 			return c, err
 		}
 		c.Ports = mergePorts(c.Ports, ps)
 	}
 	if v := q.Get("udp"); v != "" {
-		ps, err := parsePorts(v)
+		ps, err := parsePortsLimit(v, 65535)
 		if err != nil {
 			return c, err
 		}
@@ -176,9 +176,8 @@ func FormatURI(c ClientConfig) string {
 	return u.String()
 }
 
-// parsePorts parses "443,8443,20000-20100". Ranges are expanded (at most
-// 65535 ports in total).
-func parsePorts(v string) ([]int, error) {
+// parsePortsLimit parses "443,8443,20000-20100" up to maxPorts distinct ports.
+func parsePortsLimit(v string, maxPorts int) ([]int, error) {
 	var out []int
 	one := func(s string) (int, error) {
 		n, err := strconv.Atoi(strings.TrimSpace(s))
@@ -188,11 +187,15 @@ func parsePorts(v string) ([]int, error) {
 		return n, nil
 	}
 	seen := map[int]bool{}
-	add := func(n int) {
+	add := func(n int) error {
 		if !seen[n] {
+			if len(out) >= maxPorts {
+				return fmt.Errorf("snowlink: too many ports (max %d)", maxPorts)
+			}
 			seen[n] = true
 			out = append(out, n)
 		}
+		return nil
 	}
 	for _, s := range strings.Split(v, ",") {
 		s = strings.TrimSpace(s)
@@ -208,8 +211,13 @@ func parsePorts(v string) ([]int, error) {
 			if err != nil || hi < lo {
 				return nil, fmt.Errorf("snowlink: bad port range %q", s)
 			}
+			if hi-lo+1 > maxPorts {
+				return nil, fmt.Errorf("snowlink: port range %q exceeds limit %d", s, maxPorts)
+			}
 			for n := lo; n <= hi; n++ {
-				add(n)
+				if err := add(n); err != nil {
+					return nil, err
+				}
 			}
 			continue
 		}
@@ -217,7 +225,9 @@ func parsePorts(v string) ([]int, error) {
 		if err != nil {
 			return nil, err
 		}
-		add(n)
+		if err := add(n); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }

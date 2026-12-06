@@ -68,3 +68,27 @@ func TestURIPortRangeHop(t *testing.T) {
 		}
 	}
 }
+
+func TestURICapsTCPPortsAndAlts(t *testing.T) {
+	k := GenerateKey()
+	if _, err := ParseURI("snowlink://" + k + "@example.com:443?ports=1-65535"); err == nil {
+		t.Fatal("massive TCP port range must be rejected")
+	}
+	if _, err := ParseURI("snowlink://" + k + "@example.com:443?ports=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17"); err == nil {
+		t.Fatal(">16 TCP ports must be rejected")
+	}
+	alts := strings.Repeat("203.0.113.1,", 17) + "203.0.113.2"
+	if _, err := ParseURI("snowlink://" + k + "@example.com:443?alt=" + alts); err == nil {
+		t.Fatal(">16 alt servers must be rejected")
+	}
+}
+
+func FuzzParseURI(f *testing.F) {
+	k := GenerateKey()
+	f.Add("snowlink://" + k + "@example.com:443?udp=443,20000-20010&fp=chrome#edge")
+	f.Add("snowlink://" + k + "@[2001:db8::7]:443?sni=a.test&ports=443,8443")
+	f.Add("snowlink://bad")
+	f.Fuzz(func(t *testing.T, s string) {
+		_, _ = ParseURI(s)
+	})
+}

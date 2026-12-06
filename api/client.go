@@ -50,8 +50,9 @@ type Client struct {
 	upRate, downRate atomic.Uint64
 	streams, udps    atomic.Int64
 	hedges           atomic.Int64 // hedged opens sent
-	hedgeWins        atomic.Int64 // hedged opens that replaced the original
+	hedgeWins        atomic.Int64 // hedged opens that won
 	started          atomic.Bool
+	reconnecting     atomic.Bool
 }
 
 // NewClient validates cfg and creates a client. No network activity happens until Start or the first Dial.
@@ -186,6 +187,12 @@ func (c *Client) setStateForce(s State) {
 	c.emit(func(o Observer) { o.OnState(s) })
 }
 
+func (c *Client) currentGen() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen
+}
+
 // ResetNetwork drops all connections and warms up again (call on Wi-Fi/cellular switch).
 func (c *Client) ResetNetwork() {
 	c.mu.Lock()
@@ -299,6 +306,13 @@ func (c *Client) Health() []PathHealth {
 }
 
 // ---- dialing ----
+
+func (c *Client) dialRawTCP(ctx context.Context, addr string) (net.Conn, error) {
+	if c.cfg.DialContext != nil {
+		return c.cfg.DialContext(ctx, "tcp", addr)
+	}
+	return c.netDialer().DialContext(ctx, "tcp", addr)
+}
 
 func (c *Client) netDialer() *net.Dialer {
 	d := &net.Dialer{Timeout: c.cfg.DialTimeout, KeepAlive: 30 * time.Second}
@@ -508,7 +522,7 @@ func (c *Client) DialTCPWait(ctx context.Context, target string) (net.Conn, erro
 	if !ok {
 		dl = time.Now().Add(15 * time.Second)
 	}
-	if err := tc.st.WaitSynAck(dl); err != nil {
+	if err := tc.waitSynAck(dl); err != nil {
 		tc.Close()
 		return nil, mapErr(target, err, false)
 	}
@@ -560,20 +574,25 @@ func (c *Client) maintain() {
 			now := time.Now()
 			u, d := c.up.Load(), c.down.Load()
 			el := now.Sub(lastAt).Seconds()
-			c.upRate.Store(uint64(float64(u-lastUp) / el))
-			c.downRate.Store(uint64(float64(d-lastDown) / el))
+			if el > 0 {
+				c.upRate.Store(uint64(float64(u-lastUp) / el))
+				c.downRate.Store(uint64(float64(d-lastDown) / el))
+			}
 			lastUp, lastDown, lastAt = u, d, now
 			for _, p := range paths {
 				if h, changed := p.healthChanged(); changed {
 					c.emit(func(o Observer) { o.OnPath(h) })
 				}
 			}
-			// overall state
+			// overall state (reconnect asynchronously so maintain never stalls)
 			if active == nil || active.isDown() {
-				if c.started.Load() {
-					if _, err := c.firstPath(c.ctx); err != nil {
-						c.setState(StateNoPath)
-					}
+				if c.started.Load() && c.reconnecting.CompareAndSwap(false, true) {
+					go func() {
+						defer c.reconnecting.Store(false)
+						if _, err := c.firstPath(c.ctx); err != nil {
+							c.setState(StateNoPath)
+						}
+					}()
 				}
 			} else if active.score() < 45 || active.udpDegraded() {
 				c.setState(StateDegraded)

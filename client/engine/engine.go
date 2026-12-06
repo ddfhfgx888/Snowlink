@@ -64,6 +64,7 @@ type Engine struct {
 	closers             []io.Closer
 
 	matcher atomic.Pointer[route.Matcher]
+	rulesMu sync.Mutex
 	mode    atomic.Value // Mode
 	dialer  *net.Dialer
 	sockMrk atomic.Bool
@@ -76,10 +77,11 @@ type Engine struct {
 	upState    atomic.Int32
 	lastErr    atomic.Value // string
 
-	bus     *bus
-	connsMu sync.Mutex
-	conns   map[uint64]*ConnInfo
-	connSeq atomic.Uint64
+	bus         *bus
+	connsMu     sync.Mutex
+	conns       map[uint64]*ConnInfo
+	connClosers map[uint64]io.Closer
+	connSeq     atomic.Uint64
 
 	logMu sync.Mutex
 	logs  []string
@@ -112,7 +114,7 @@ func New(o Options) (*Engine, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("engine: %w", err)
 	}
-	e := &Engine{opts: o, cfg: cfg, bus: newBus(), conns: map[uint64]*ConnInfo{}}
+	e := &Engine{opts: o, cfg: cfg, bus: newBus(), conns: map[uint64]*ConnInfo{}, connClosers: map[uint64]io.Closer{}}
 	e.mode.Store(cfg.Mode)
 	e.dialer = &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second, ControlContext: e.control}
 	return e, nil
@@ -219,13 +221,21 @@ func (e *Engine) SetRules(rules []route.Rule, final route.Action) error {
 	if err != nil {
 		return err
 	}
-	e.cfg.Rules, e.cfg.Final = rules, final
+	e.rulesMu.Lock()
+	e.cfg.Rules, e.cfg.Final = append([]route.Rule(nil), rules...), final
+	e.rulesMu.Unlock()
 	e.matcher.Store(m)
 	return nil
 }
 
 // ReloadGeo re-reads the geo files and rebuilds the matcher.
-func (e *Engine) ReloadGeo() error { return e.SetRules(e.cfg.Rules, e.cfg.Final) }
+func (e *Engine) ReloadGeo() error {
+	e.rulesMu.Lock()
+	rules := append([]route.Rule(nil), e.cfg.Rules...)
+	final := e.cfg.Final
+	e.rulesMu.Unlock()
+	return e.SetRules(rules, final)
+}
 
 func (e *Engine) SetMode(m Mode) error {
 	switch m {
@@ -280,7 +290,8 @@ func (e *Engine) target(hostport, network string) (route.Target, error) {
 			return t, ErrStaleFak
 		}
 		t.Host = h
-		// keep t.IP: IP rules may still apply, but private bypass is skipped when Host is set
+		// Clear the synthetic fake address so ip_cidr/geoip rules never match it.
+		t.IP = netip.Addr{}
 	}
 	return t, nil
 }
@@ -306,16 +317,39 @@ func (e *Engine) Start(ctx context.Context) error {
 		for i := len(closers) - 1; i >= 0; i-- {
 			closers[i].Close()
 		}
+		e.sockMrk.Store(false)
 		e.lastErr.Store(err.Error())
 		e.logf("error", "start failed: %v", err)
 		return err
 	}
 
-	m, err := e.buildMatcher(e.cfg.Rules, e.cfg.Final)
+	e.rulesMu.Lock()
+	rules := append([]route.Rule(nil), e.cfg.Rules...)
+	final := e.cfg.Final
+	e.rulesMu.Unlock()
+	m, err := e.buildMatcher(rules, final)
 	if err != nil {
 		return fail(err)
 	}
 	e.matcher.Store(m)
+
+	// Prepare physical-interface binding / fwmark BEFORE opening DNS or upstream
+	// sockets when creating a host TUN, so initial sockets already bypass the TUN.
+	if e.cfg.TUN.Enabled && e.cfg.TUN.FD < 0 {
+		e.refreshPhysicalIf(e.cfg.TUN.Name)
+		e.sockMrk.Store(true)
+	}
+
+	// DNS (initialized before upstream so upstreamResolver uses direct bypassing DNS)
+	dcfg, err := e.dnsConfig()
+	if err != nil {
+		return fail(err)
+	}
+	ds, err := dnsx.New(dcfg)
+	if err != nil {
+		return fail(err)
+	}
+	e.dnsp.Store(ds)
 
 	// upstream
 	up := e.opts.Upstream
@@ -331,6 +365,7 @@ func (e *Engine) Start(ctx context.Context) error {
 			return fail(fmt.Errorf("create upstream: %w", err))
 		}
 	}
+	e.upp.Store(&upBox{up})
 	if up != nil {
 		up.SetObserver(&observer{e})
 		closers = append(closers, up)
@@ -340,18 +375,6 @@ func (e *Engine) Start(ctx context.Context) error {
 		}
 		scancel()
 	}
-	e.upp.Store(&upBox{up})
-
-	// DNS
-	dcfg, err := e.dnsConfig()
-	if err != nil {
-		return fail(err)
-	}
-	ds, err := dnsx.New(dcfg)
-	if err != nil {
-		return fail(err)
-	}
-	e.dnsp.Store(ds)
 
 	// inbound
 	h := &handler{e: e}
@@ -403,21 +426,26 @@ func (e *Engine) Stop() error {
 		e.closers[i].Close()
 	}
 	e.closers = nil
+	e.sockMrk.Store(false)
 	e.connsMu.Lock()
-	for _, c := range e.conns {
-		_ = c
+	active := make([]io.Closer, 0, len(e.connClosers))
+	for _, cl := range e.connClosers {
+		active = append(active, cl)
 	}
 	e.connsMu.Unlock()
+	for _, cl := range active {
+		cl.Close()
+	}
 	e.logf("info", "stopped")
 	e.publishStatus()
 	return nil
 }
 
 func (e *Engine) upstreamResolver(ctx context.Context, host string) ([]netip.Addr, error) {
-	if e.getDNS() == nil {
-		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if ds := e.getDNS(); ds != nil {
+		return ds.LookupDirectBypass(ctx, host) // never routes through the tunnel
 	}
-	return e.getDNS().LookupHost(ctx, host, route.Direct) // never goes through the tunnel
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 }
 
 func (e *Engine) dnsConfig() (dnsx.Config, error) {
@@ -487,6 +515,12 @@ func (o *observer) OnLog(l api.LogLevel, msg string) {
 
 // NetworkChanged tells the upstream the physical network changed.
 func (e *Engine) NetworkChanged() {
+	if e.cfg.TUN.Enabled && e.cfg.TUN.FD < 0 {
+		e.refreshPhysicalIf(e.cfg.TUN.Name)
+	}
+	if ds := e.getDNS(); ds != nil {
+		ds.ClearCache()
+	}
 	if e.getUp() != nil {
 		e.getUp().ResetNetwork()
 	}

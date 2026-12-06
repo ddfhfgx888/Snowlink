@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"strconv"
@@ -15,6 +16,8 @@ import (
 	"snowlink.local/client/inbound"
 	"snowlink.local/client/route"
 )
+
+var udpBufPool = sync.Pool{New: func() any { b := make([]byte, 65535); return &b }}
 
 type handler struct{ e *Engine }
 
@@ -59,8 +62,9 @@ func (e *Engine) dialTCP(ctx context.Context, hostport, src string) (net.Conn, e
 		return nil, err
 	}
 	e.logf("debug", "%s %s via %s (%s)", src, info.Target, d.Action, d.Rule)
-	e.addConn(info)
-	return &trackedConn{Conn: c, e: e, info: info}, nil
+	tc := &trackedConn{Conn: c, e: e, info: info}
+	e.addConn(info, tc)
+	return tc, nil
 }
 
 func (e *Engine) dialDirect(ctx context.Context, t route.Target) (net.Conn, error) {
@@ -83,9 +87,10 @@ func (e *Engine) dialDirect(ctx context.Context, t route.Target) (net.Conn, erro
 	return nil, last
 }
 
-func (e *Engine) addConn(i *ConnInfo) {
+func (e *Engine) addConn(i *ConnInfo, cl io.Closer) {
 	e.connsMu.Lock()
 	e.conns[i.ID] = i
+	e.connClosers[i.ID] = cl
 	e.connsMu.Unlock()
 	if i.ID%16 == 0 { // sampled: UI does not need every open event
 		e.bus.publish(Event{Type: "conn_open", Data: i})
@@ -95,6 +100,7 @@ func (e *Engine) addConn(i *ConnInfo) {
 func (e *Engine) delConn(i *ConnInfo) {
 	e.connsMu.Lock()
 	delete(e.conns, i.ID)
+	delete(e.connClosers, i.ID)
 	e.connsMu.Unlock()
 }
 
@@ -119,6 +125,53 @@ func (c *trackedConn) Write(p []byte) (int, error) {
 	if n > 0 {
 		c.e.upB.Add(uint64(n))
 		c.info.Up.Add(uint64(n))
+	}
+	return n, err
+}
+
+func (c *trackedConn) ReadFrom(r io.Reader) (int64, error) {
+	if rf, ok := c.Conn.(io.ReaderFrom); ok {
+		return rf.ReadFrom(trackedCountReader{r: r, e: c.e, info: c.info})
+	}
+	return io.Copy(trackedWriterOnly{c}, r)
+}
+
+func (c *trackedConn) WriteTo(w io.Writer) (int64, error) {
+	if wt, ok := c.Conn.(io.WriterTo); ok {
+		return wt.WriteTo(trackedCountWriter{w: w, e: c.e, info: c.info})
+	}
+	return io.Copy(w, trackedReaderOnly{c})
+}
+
+type trackedWriterOnly struct{ io.Writer }
+type trackedReaderOnly struct{ io.Reader }
+
+type trackedCountReader struct {
+	r    io.Reader
+	e    *Engine
+	info *ConnInfo
+}
+
+func (cr trackedCountReader) Read(p []byte) (int, error) {
+	n, err := cr.r.Read(p)
+	if n > 0 {
+		cr.e.upB.Add(uint64(n))
+		cr.info.Up.Add(uint64(n))
+	}
+	return n, err
+}
+
+type trackedCountWriter struct {
+	w    io.Writer
+	e    *Engine
+	info *ConnInfo
+}
+
+func (cw trackedCountWriter) Write(p []byte) (int, error) {
+	n, err := cw.w.Write(p)
+	if n > 0 {
+		cw.e.downB.Add(uint64(n))
+		cw.info.Down.Add(uint64(n))
 	}
 	return n, err
 }
@@ -160,10 +213,11 @@ type udpSession struct {
 	src    string
 	onRecv func(from string, p []byte)
 
-	mu     sync.Mutex
-	closed bool
-	proxy  api.UDPConn
-	direct net.PacketConn
+	mu          sync.Mutex
+	proxyDialMu sync.Mutex
+	closed      bool
+	proxy       api.UDPConn
+	direct      net.PacketConn
 }
 
 func (e *Engine) openUDP(src string, onRecv func(string, []byte)) *udpSession {
@@ -207,6 +261,9 @@ func (s *udpSession) Send(dest string, p []byte) error {
 			if err != nil {
 				return err
 			}
+			if len(ips) == 0 {
+				return errors.New("dns: no addresses")
+			}
 			ip = ips[0]
 		}
 		n, err := pc.WriteTo(p, net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip, uint16(t.Port))))
@@ -217,25 +274,53 @@ func (s *udpSession) Send(dest string, p []byte) error {
 
 func (s *udpSession) proxyConn() (api.UDPConn, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return nil, net.ErrClosed
 	}
 	if s.proxy != nil {
-		return s.proxy, nil
+		pc := s.proxy
+		s.mu.Unlock()
+		return pc, nil
 	}
-	if s.e.getUp() == nil {
+	up := s.e.getUp()
+	s.mu.Unlock()
+	if up == nil {
 		return nil, errors.New("no upstream configured")
 	}
+
+	s.proxyDialMu.Lock()
+	defer s.proxyDialMu.Unlock()
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, net.ErrClosed
+	}
+	if s.proxy != nil {
+		pc := s.proxy
+		s.mu.Unlock()
+		return pc, nil
+	}
+	s.mu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	pc, err := s.e.getUp().ListenUDP(ctx)
+	pc, err := up.ListenUDP(ctx)
+	cancel()
 	if err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		pc.Close()
+		return nil, net.ErrClosed
+	}
 	s.proxy = pc
+	s.mu.Unlock()
 	go func() {
-		buf := make([]byte, 65535)
+		bp := udpBufPool.Get().(*[]byte)
+		defer udpBufPool.Put(bp)
+		buf := *bp
 		for {
 			n, from, err := pc.ReadFrom(buf)
 			if err != nil {
@@ -266,7 +351,9 @@ func (s *udpSession) directConn() (net.PacketConn, error) {
 	}
 	s.direct = pc
 	go func() {
-		buf := make([]byte, 65535)
+		bp := udpBufPool.Get().(*[]byte)
+		defer udpBufPool.Put(bp)
+		buf := *bp
 		for {
 			n, from, err := pc.ReadFrom(buf)
 			if err != nil {

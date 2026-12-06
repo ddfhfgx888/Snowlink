@@ -93,7 +93,8 @@ type SubNode struct {
 // SubscriptionNodes returns every node of the subscription: one per user of
 // this server (with subscription.params applied), then subscription.links.
 func (s *Server) SubscriptionNodes() ([]SubNode, error) {
-	sc := s.cfg.Subscription
+	cfg := s.config()
+	sc := cfg.Subscription
 	if sc == nil {
 		return nil, errors.New("server: no subscription configured")
 	}
@@ -106,7 +107,13 @@ func (s *Server) SubscriptionNodes() ([]SubNode, error) {
 		base = "snowlink"
 	}
 	var out []SubNode
-	used := map[string]bool{}
+	// Reserve built-in Clash/sing-box group/outbound names (case-insensitive) to avoid tag collisions.
+	used := map[string]bool{
+		"proxy":  true,
+		"auto":   true,
+		"direct": true,
+		"reject": true,
+	}
 	add := func(name, raw string) error {
 		u, err := url.Parse(raw)
 		if err != nil {
@@ -119,10 +126,10 @@ func (s *Server) SubscriptionNodes() ([]SubNode, error) {
 			name = base
 		}
 		uniq := name
-		for i := 2; used[uniq]; i++ {
+		for i := 2; used[strings.ToLower(uniq)]; i++ {
 			uniq = name + "-" + strconv.Itoa(i)
 		}
-		used[uniq] = true
+		used[strings.ToLower(uniq)] = true
 		u.Fragment = ""
 		c, err := snowlink.ParseURI(u.String())
 		if err != nil {
@@ -133,7 +140,7 @@ func (s *Server) SubscriptionNodes() ([]SubNode, error) {
 		return nil
 	}
 	host := strings.Trim(sc.Host, "[]")
-	for _, usr := range s.cfg.Users {
+	for _, usr := range cfg.Users {
 		raw, err := s.URI(usr.Name, host)
 		if err != nil {
 			return nil, err
@@ -145,7 +152,7 @@ func (s *Server) SubscriptionNodes() ([]SubNode, error) {
 		}
 		u.RawQuery = q.Encode()
 		name := base
-		if len(s.cfg.Users) > 1 {
+		if len(cfg.Users) > 1 {
 			name = base + "-" + usr.Name
 		}
 		if err := add(name, u.String()); err != nil {
@@ -435,8 +442,16 @@ func (s *Server) startSubscription() error {
 		if err != nil {
 			return fmt.Errorf("subscription: %w", err)
 		}
-		srv := &http.Server{Handler: h, TLSConfig: tc, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Minute,
-			ErrorLog: log.New(io.Discard, "", 0)} // scanners' failed handshakes are not worth a log line
+		srv := &http.Server{
+			Handler:           h,
+			TLSConfig:         tc,
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      15 * time.Second,
+			IdleTimeout:       time.Minute,
+			MaxHeaderBytes:    32 << 10,
+			ErrorLog:          log.New(io.Discard, "", 0), // scanners' failed handshakes are not worth a log line
+		}
 		s.mu.Lock()
 		s.listeners = append(s.listeners, srv)
 		s.mu.Unlock()

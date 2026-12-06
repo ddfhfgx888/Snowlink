@@ -70,30 +70,40 @@ func (r *resolver) lookup(ctx context.Context, host string) ([]netip.Addr, error
 	r.group[host] = c
 	r.mu.Unlock()
 
-	ips, err := r.r.LookupNetIP(ctx, "ip", host)
-	var addrs []netip.Addr
-	for _, ip := range ips {
-		addrs = append(addrs, ip.Unmap())
-	}
-	if err == nil && len(addrs) == 0 {
-		err = errNoAddr
-	}
-	addrs = r.order(addrs)
-	c.addrs, c.err = addrs, err
-	r.mu.Lock()
-	delete(r.group, host)
-	if err == nil {
-		if len(r.cache) >= r.max {
-			for k := range r.cache { // evict an arbitrary entry
-				delete(r.cache, k)
-				break
-			}
+	go func() {
+		lctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		ips, err := r.r.LookupNetIP(lctx, "ip", host)
+		var addrs []netip.Addr
+		for _, ip := range ips {
+			addrs = append(addrs, ip.Unmap())
 		}
-		r.cache[host] = dnsEntry{addrs: addrs, exp: now.Add(60 * time.Second)}
+		if err == nil && len(addrs) == 0 {
+			err = errNoAddr
+		}
+		addrs = r.order(addrs)
+		c.addrs, c.err = addrs, err
+		r.mu.Lock()
+		delete(r.group, host)
+		if err == nil {
+			if len(r.cache) >= r.max {
+				for k := range r.cache { // evict an arbitrary entry
+					delete(r.cache, k)
+					break
+				}
+			}
+			r.cache[host] = dnsEntry{addrs: addrs, exp: time.Now().Add(60 * time.Second)}
+		}
+		r.mu.Unlock()
+		close(c.done)
+	}()
+
+	select {
+	case <-c.done:
+		return c.addrs, c.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	r.mu.Unlock()
-	close(c.done)
-	return addrs, err
 }
 
 func (r *resolver) order(a []netip.Addr) []netip.Addr {
@@ -115,8 +125,28 @@ func (r *resolver) order(a []netip.Addr) []netip.Addr {
 	return out
 }
 
+var specialPrivatePrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),       // RFC 1122 "this network"
+	netip.MustParsePrefix("100.64.0.0/10"),   // RFC 6598 CGNAT / Alibaba Cloud metadata
+	netip.MustParsePrefix("192.0.0.0/24"),    // RFC 6890 IETF protocol assignments
+	netip.MustParsePrefix("198.18.0.0/15"),   // RFC 2544 benchmarking / FakeIP
+	netip.MustParsePrefix("240.0.0.0/4"),     // RFC 1112 reserved + 255.255.255.255/32 broadcast
+	netip.MustParsePrefix("64:ff9b::/96"),    // RFC 6052 NAT64 well-known prefix
+	netip.MustParsePrefix("64:ff9b:1::/48"),  // RFC 8215 NAT64 local-use prefix
+	netip.MustParsePrefix("100::/64"),        // RFC 6666 discard-only
+	netip.MustParsePrefix("fec0::/10"),       // deprecated site-local
+}
+
 func isPrivate(ip netip.Addr) bool {
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsUnspecified() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast() ||
-		netip.MustParsePrefix("100.64.0.0/10").Contains(ip)
+	ip = ip.Unmap()
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsUnspecified() || ip.IsMulticast() || ip.IsInterfaceLocalMulticast() {
+		return true
+	}
+	for _, p := range specialPrivatePrefixes {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }

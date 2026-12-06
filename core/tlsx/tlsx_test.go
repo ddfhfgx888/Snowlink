@@ -192,3 +192,102 @@ func TestHelloKeepsRenegotiationInfo(t *testing.T) {
 		t.Fatal("SNI missing")
 	}
 }
+
+func TestRandomFingerprintAuth(t *testing.T) {
+	k := keys()
+	addr, cs := front(t, k, cover(t))
+	for i := 0; i < 10; i++ {
+		raw, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := Client(context.Background(), raw, &k, "site.test", "random", cs.Pin())
+		if err != nil {
+			raw.Close()
+			t.Fatalf("random iter %d: %v", i, err)
+		}
+		io.WriteString(c, "hello")
+		b, _ := io.ReadAll(c)
+		c.Close()
+		if string(b) != "hello me" {
+			t.Fatalf("random iter %d: got %q", i, b)
+		}
+	}
+}
+
+func TestHTTP2CoverFallbackAndFallbackConn(t *testing.T) {
+	k := keys()
+	cs, err := SelfSignedStore("site.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb := cover(t)
+	srv := NewServer(ServerConfig{
+		Users:              []User{{Name: "me", Keys: k}},
+		Cert:               cs,
+		Fallback:           fb,
+		HandshakeTimeout:   2 * time.Second,
+		AllowHTTP2Fallback: true,
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				tc, _, err := srv.Handshake(c)
+				if err != nil {
+					return
+				}
+				// Simulate MaxSessions hit by routing authenticated conn to FallbackConn.
+				srv.FallbackConn(tc)
+			}()
+		}
+	}()
+	// Test 1: HTTP/2 probe via Handshake negotiates h2 and receives cover body.
+	tr := &http.Transport{
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, ServerName: "site.test"},
+		ForceAttemptHTTP2: true,
+	}
+	defer tr.CloseIdleConnections()
+	resp, err := (&http.Client{Transport: tr, Timeout: 3 * time.Second}).Get("https://" + ln.Addr().String() + "/")
+	if err != nil {
+		t.Fatalf("h2 probe: %v", err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.ProtoMajor != 2 || string(b) != "cover" {
+		t.Fatalf("expected HTTP/2 cover, got HTTP/%d.%d %q", resp.ProtoMajor, resp.ProtoMinor, b)
+	}
+
+	// Test 2: FallbackConn on a raw accepted TCP conn serves cover directly (used on MaxSessions).
+	ln2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln2.Close() })
+	go func() {
+		for {
+			c, err := ln2.Accept()
+			if err != nil {
+				return
+			}
+			go srv.FallbackConn(c)
+		}
+	}()
+	resp2, err := (&http.Client{Transport: tr, Timeout: 3 * time.Second}).Get("https://" + ln2.Addr().String() + "/")
+	if err != nil {
+		t.Fatalf("FallbackConn h2 probe: %v", err)
+	}
+	b2, _ := io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	if resp2.ProtoMajor != 2 || string(b2) != "cover" {
+		t.Fatalf("FallbackConn expected HTTP/2 cover, got HTTP/%d.%d %q", resp2.ProtoMajor, resp2.ProtoMinor, b2)
+	}
+}

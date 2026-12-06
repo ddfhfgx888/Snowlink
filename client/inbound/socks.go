@@ -2,7 +2,6 @@ package inbound
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/binary"
@@ -14,6 +13,8 @@ import (
 	"sync"
 	"time"
 )
+
+var socksUDPPool = sync.Pool{New: func() any { b := make([]byte, 65535); return &b }}
 
 type socksServer struct {
 	ln         net.Listener
@@ -142,21 +143,33 @@ func (s *socksServer) handshake(c *bufConn) error {
 		return err
 	}
 	if want == 0x02 {
-		var v [2]byte
-		if _, err := io.ReadFull(c.r, v[:1]); err != nil || v[0] != 1 {
+		var v [1]byte
+		if _, err := io.ReadFull(c.r, v[:]); err != nil || v[0] != 1 {
 			return errors.New("bad auth version")
 		}
-		ul, _ := c.r.ReadByte()
+		ul, err := c.r.ReadByte()
+		if err != nil {
+			return err
+		}
 		u := make([]byte, ul)
-		io.ReadFull(c.r, u)
-		pl, _ := c.r.ReadByte()
+		if _, err := io.ReadFull(c.r, u); err != nil {
+			return err
+		}
+		pl, err := c.r.ReadByte()
+		if err != nil {
+			return err
+		}
 		p := make([]byte, pl)
-		io.ReadFull(c.r, p)
+		if _, err := io.ReadFull(c.r, p); err != nil {
+			return err
+		}
 		if subtle.ConstantTimeCompare(u, []byte(s.user)) != 1 || subtle.ConstantTimeCompare(p, []byte(s.pass)) != 1 {
-			c.Conn.Write([]byte{1, 1})
+			_, _ = c.Conn.Write([]byte{1, 1})
 			return errors.New("auth failed")
 		}
-		c.Conn.Write([]byte{1, 0})
+		if _, err := c.Conn.Write([]byte{1, 0}); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -270,7 +283,9 @@ func (s *socksServer) udpAssociate(c *bufConn) {
 	c.SetDeadline(time.Time{})
 
 	go func() {
-		buf := make([]byte, 65535)
+		bp := socksUDPPool.Get().(*[]byte)
+		defer socksUDPPool.Put(bp)
+		buf := *bp
 		for {
 			n, from, err := pc.ReadFromUDP(buf)
 			if err != nil {
@@ -279,15 +294,14 @@ func (s *socksServer) udpAssociate(c *bufConn) {
 			if !from.IP.Equal(clientIP) {
 				continue // only the associating client may use the relay
 			}
-			if n < 10 || buf[2] != 0 { // fragments unsupported
+			if n < 7 || buf[2] != 0 { // fragments unsupported
 				continue
 			}
-			br := bufio.NewReader(bytes.NewReader(buf[4:n]))
-			dest, err := readAddr(br, buf[3])
+			dest, consumed, err := parseAddrSlice(buf[4:n], buf[3])
 			if err != nil {
 				continue
 			}
-			payload, _ := io.ReadAll(br)
+			payload := buf[4+consumed : n]
 			mu.Lock()
 			if clientAddr == nil {
 				clientAddr = from
@@ -298,4 +312,37 @@ func (s *socksServer) udpAssociate(c *bufConn) {
 	}()
 	// the association lives as long as the control connection
 	io.Copy(io.Discard, c)
+}
+
+func parseAddrSlice(b []byte, atyp byte) (string, int, error) {
+	var host string
+	var off int
+	switch atyp {
+	case 1:
+		if len(b) < 6 {
+			return "", 0, io.ErrUnexpectedEOF
+		}
+		host = netip.AddrFrom4([4]byte(b[:4])).String()
+		off = 4
+	case 4:
+		if len(b) < 18 {
+			return "", 0, io.ErrUnexpectedEOF
+		}
+		host = netip.AddrFrom16([16]byte(b[:16])).String()
+		off = 16
+	case 3:
+		if len(b) < 1 {
+			return "", 0, io.ErrUnexpectedEOF
+		}
+		l := int(b[0])
+		if len(b) < 1+l+2 {
+			return "", 0, io.ErrUnexpectedEOF
+		}
+		host = string(b[1 : 1+l])
+		off = 1 + l
+	default:
+		return "", 0, errAtype
+	}
+	port := binary.BigEndian.Uint16(b[off : off+2])
+	return net.JoinHostPort(host, strconv.Itoa(int(port))), off + 2, nil
 }

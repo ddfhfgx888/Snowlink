@@ -398,11 +398,13 @@ func (m *acmeManager) start() error {
 	}
 	m.magic.Issuers = iss
 	if err := os.MkdirAll(m.cfg.Storage, 0o700); err != nil {
+		m.cache.Stop()
 		return fmt.Errorf("acme: storage: %w", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := m.magic.ManageAsync(ctx, m.cfg.Domains); err != nil {
 		cancel()
+		m.cache.Stop()
 		return fmt.Errorf("acme: %w", err)
 	}
 	m.cancel = cancel

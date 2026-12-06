@@ -3,6 +3,7 @@ package dnsx
 import (
 	"bytes"
 	"context"
+	cryptorand "crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -43,8 +44,10 @@ func (r ExchangeResolver) LookupIP(ctx context.Context, host, network string) ([
 	if err != nil {
 		return nil, err
 	}
+	var idBuf [2]byte
+	_, _ = cryptorand.Read(idBuf[:])
 	m := dnsmessage.Message{
-		Header:    dnsmessage.Header{ID: uint16(time.Now().UnixNano()), RecursionDesired: true},
+		Header:    dnsmessage.Header{ID: binary.BigEndian.Uint16(idBuf[:]), RecursionDesired: true},
 		Questions: []dnsmessage.Question{{Name: name, Type: t, Class: dnsmessage.ClassINET}},
 	}
 	q, err := m.Pack()
@@ -117,6 +120,9 @@ type udpEx struct {
 }
 
 func (e *udpEx) Exchange(ctx context.Context, q []byte) ([]byte, error) {
+	if len(q) < 2 {
+		return nil, errors.New("dns: short query")
+	}
 	c, err := e.dial(ctx, "udp", e.addr)
 	if err != nil {
 		return nil, err
@@ -181,6 +187,9 @@ type dohEx struct {
 }
 
 func (e *dohEx) Exchange(ctx context.Context, q []byte) ([]byte, error) {
+	if len(q) < 2 {
+		return nil, errors.New("dns: short query")
+	}
 	// RFC 8484: use ID 0 for cache friendliness, restore afterwards.
 	id := [2]byte{q[0], q[1]}
 	body := append([]byte{0, 0}, q[2:]...)
@@ -244,6 +253,23 @@ func (m MultiResolver) LookupIP(ctx context.Context, host, network string) ([]ne
 		if err != nil {
 			last = err
 		}
+	}
+	return nil, last
+}
+
+// Exchange forwards raw DNS queries to the first member that implements Exchanger.
+func (m MultiResolver) Exchange(ctx context.Context, q []byte) ([]byte, error) {
+	var last error = errors.New("dns: no exchanger configured")
+	for _, r := range m {
+		ex, ok := r.(Exchanger)
+		if !ok {
+			continue
+		}
+		resp, err := ex.Exchange(ctx, q)
+		if err == nil {
+			return resp, nil
+		}
+		last = err
 	}
 	return nil, last
 }

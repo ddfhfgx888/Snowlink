@@ -20,7 +20,7 @@ if [ ! -f /etc/snowlink/server.json ]; then
   COVER="${COVER:-}"
   PORTS="${PORTS:-443 8443}"
   UDP_PORT="${UDP_PORT:-${PORTS%% *}}"   # same number as the first TCP port: one node, both carriers
-  KEY="$(/usr/local/bin/snowlink-server genkey)"
+  USER_KEY="$(/usr/local/bin/snowlink-server genkey)"
   # first port: TCP and UDP on the same number (one node, both carriers);
   # other ports: TCP only; a different UDP_PORT is added as UDP only
   FIRST="${PORTS%% *}"; LT=""; LU=""
@@ -42,7 +42,7 @@ if [ ! -f /etc/snowlink/server.json ]; then
   "listen": ["0.0.0.0:$FIRST", "[::]:$FIRST"],
   "listen_tcp": [$LT],
   "listen_udp": [$LU],
-  "users": [{"name": "me", "key": "$KEY"}],
+  "users": [{"name": "me", "key": "$USER_KEY"}],
   "tls": $TLSJ,
   "cover": {"upstream": "$COVER"},
   "dns": {"servers": ["1.1.1.1:53", "8.8.8.8:53"]},

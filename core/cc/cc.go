@@ -22,7 +22,22 @@ const (
 	brutalSlots      = 5
 	brutalMinAckRate = 0.8 // never compensate more than 1/0.8 = 1.25x
 	brutalMinSamples = 50
+	// MinBrutalBps prevents zero/tiny rates from causing pacer division by zero or stalling.
+	MinBrutalBps uint64 = 64 << 10 // 64 KiB/s (~0.5 Mbps)
+	// MaxBrutalBps prevents signed int64 overflow in ByteCount pacing and cwnd math.
+	MaxBrutalBps uint64 = 1 << 40 // 1 TiB/s
 )
+
+// ClampBrutalRate bounds bytesPerSec to a safe non-zero range.
+func ClampBrutalRate(bytesPerSec uint64) uint64 {
+	if bytesPerSec < MinBrutalBps {
+		return MinBrutalBps
+	}
+	if bytesPerSec > MaxBrutalBps {
+		return MaxBrutalBps
+	}
+	return bytesPerSec
+}
 
 type slot struct {
 	sec       int64
@@ -46,16 +61,23 @@ type Brutal struct {
 // NewBrutal creates a sender targeting bytesPerSec.
 func NewBrutal(bytesPerSec uint64, initialPacketSize congestion.ByteCount) *Brutal {
 	b := &Brutal{mds: initialPacketSize, ackRate: 1}
-	b.bps.Store(bytesPerSec)
+	b.bps.Store(ClampBrutalRate(bytesPerSec))
 	b.pacer = pacer.NewPacer(func() congestion.ByteCount {
-		return congestion.ByteCount(float64(b.bps.Load()) / b.getAckRate())
+		rate := float64(b.bps.Load()) / b.getAckRate()
+		if rate < float64(MinBrutalBps) {
+			rate = float64(MinBrutalBps)
+		}
+		if rate > float64(MaxBrutalBps)*2 {
+			rate = float64(MaxBrutalBps) * 2
+		}
+		return congestion.ByteCount(rate)
 	})
 	b.pacer.SetMaxDatagramSize(initialPacketSize)
 	return b
 }
 
 // SetRate changes the target rate (bytes/s).
-func (b *Brutal) SetRate(bytesPerSec uint64) { b.bps.Store(bytesPerSec) }
+func (b *Brutal) SetRate(bytesPerSec uint64) { b.bps.Store(ClampBrutalRate(bytesPerSec)) }
 
 // Rate returns the target rate.
 func (b *Brutal) Rate() uint64 { return b.bps.Load() }
@@ -82,7 +104,11 @@ func (b *Brutal) GetCongestionWindow() congestion.ByteCount {
 	if srtt <= 0 {
 		return 10240
 	}
-	cw := congestion.ByteCount(float64(b.bps.Load()) * srtt.Seconds() * 2 / b.getAckRate())
+	cwF := float64(b.bps.Load()) * srtt.Seconds() * 2 / b.getAckRate()
+	if cwF > float64(1<<60) {
+		cwF = float64(1 << 60)
+	}
+	cw := congestion.ByteCount(cwF)
 	if min := 10 * b.mds; cw < min {
 		cw = min
 	}

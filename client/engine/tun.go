@@ -56,9 +56,11 @@ func (e *Engine) startTUN(ctx context.Context) (io.Closer, error) {
 		}
 		dc.ExcludeRoutes = append(dc.ExcludeRoutes, p)
 	}
-	e.refreshPhysicalIf(c.Name) // Windows: remember the physical NIC before routes change
-	// From here on every socket the engine opens must bypass the TUN.
-	e.sockMrk.Store(true)
+	if c.FD < 0 {
+		e.refreshPhysicalIf(c.Name) // Windows: remember the physical NIC before routes change
+		// From here on every socket the engine opens must bypass the TUN.
+		e.sockMrk.Store(true)
+	}
 	op, err := tun.OpenDevice(dc)
 	if err != nil {
 		e.sockMrk.Store(false)
@@ -117,8 +119,8 @@ func (h *tunHandler) dnsOverTCP(conn net.Conn) {
 
 func (h *tunHandler) HandleUDP(conn net.Conn, src, dst netip.AddrPort) {
 	defer conn.Close()
-	buf := make([]byte, 65535)
 	if dst.Port() == 53 && *h.e.cfg.DNS.Hijack {
+		buf := make([]byte, 4096)
 		for {
 			conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 			n, err := conn.Read(buf)
@@ -133,6 +135,9 @@ func (h *tunHandler) HandleUDP(conn net.Conn, src, dst netip.AddrPort) {
 			}
 		}
 	}
+	bp := udpBufPool.Get().(*[]byte)
+	defer udpBufPool.Put(bp)
+	buf := *bp
 	// replies always appear to come from dst (what the app sent to), whatever the upstream says
 	sess := h.e.openUDP("tun:"+src.String(), func(_ string, p []byte) { conn.Write(p) })
 	defer sess.Close()

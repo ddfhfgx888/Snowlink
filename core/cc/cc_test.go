@@ -1,8 +1,13 @@
 package cc
 
 import (
+	"math"
 	"testing"
 	"time"
+
+	"github.com/apernet/quic-go/congestion"
+
+	"snowlink.local/core/cc/pacer"
 )
 
 func TestDetectorPoliced(t *testing.T) {
@@ -44,5 +49,27 @@ func TestBrutalCompensationCapped(t *testing.T) {
 	}
 	if r := b.getAckRate(); r != brutalMinAckRate {
 		t.Fatalf("ack rate %v, want floor %v", r, brutalMinAckRate)
+	}
+}
+
+func TestBrutalZeroAndOverflowSafe(t *testing.T) {
+	// Zero rate must clamp to MinBrutalBps and never divide by zero in pacer.
+	b0 := NewBrutal(0, 1252)
+	b0.SetRate(0)
+	_ = b0.TimeUntilSend(0)
+	if cwnd := b0.GetCongestionWindow(); cwnd <= 0 {
+		t.Fatalf("zero-rate cwnd=%d", cwnd)
+	}
+	// Extreme uint64 rate must clamp to MaxBrutalBps and never overflow to negative.
+	bMax := NewBrutal(math.MaxUint64, 1252)
+	bMax.SetRate(math.MaxUint64)
+	_ = bMax.TimeUntilSend(0)
+	if cwnd := bMax.GetCongestionWindow(); cwnd <= 0 {
+		t.Fatalf("max-rate cwnd=%d", cwnd)
+	}
+	// Direct pacer zero-bandwidth guard.
+	p := pacer.NewPacer(func() congestion.ByteCount { return 0 })
+	if d := p.TimeUntilSend(); d != 0 {
+		t.Fatalf("pacer with 0 bw returned %v", d)
 	}
 }

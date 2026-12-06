@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: snowlink <snowlink@localhost>
+Date: Sun, 6 Dec 2026 15:05:00 +0000
+Subject: [PATCH] core: add github.com/quic-go/qpack for snowlink HTTP/3 fallback test dep
+
+---
+ core/go.mod | 1 +
+ core/go.sum | 2 ++
+ 2 files changed, 3 insertions(+)
+
+diff --git a/core/go.mod b/core/go.mod
+--- a/core/go.mod
++++ b/core/go.mod
+@@ -111,5 +111,6 @@ require (
+ 	github.com/pierrec/lz4/v4 v4.1.27 // indirect
+ 	github.com/pires/go-proxyproto v0.8.0 // indirect
++	github.com/quic-go/qpack v0.6.0 // indirect
+ 	github.com/rasky/go-lzo v0.0.0-20200203143853-96a758eda86e // indirect
+ 	github.com/refraction-networking/utls v1.8.2 // indirect
+ 	github.com/safchain/ethtool v0.3.0 // indirect
+diff --git a/core/go.sum b/core/go.sum
+--- a/core/go.sum
++++ b/core/go.sum
+@@ -235,6 +235,8 @@ github.com/pires/go-proxyproto v0.8.0/go.mod h1:iknsfgnH8EkjrMeMyvfKByp9TiBZCKZM
+ github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
+ github.com/quic-go/go-ossfuzz-seeds v0.1.0 h1:APacT+iIaNF6fd8AGEiN3bT/Jtkd2jz4v4TzM7MFjy0=
+ github.com/quic-go/go-ossfuzz-seeds v0.1.0/go.mod h1:3IOHRbJIc+L6YKMwfDtJAM9Vj9k0YY4muhuyUYk5tbk=
++github.com/quic-go/qpack v0.6.0 h1:g7W+BMYynC1LbYLSqRt8PBg5Tgwxn214ZZR34VIOjz8=
++github.com/quic-go/qpack v0.6.0/go.mod h1:lUpLKChi8njB4ty2bFLX2x4gzDqXwUpaO1DP9qMDZII=
+ github.com/rasky/go-lzo v0.0.0-20200203143853-96a758eda86e h1:dCWirM5F3wMY+cmRda/B1BiPsFtmzXqV9b0hLWtVBMs=
+ github.com/rasky/go-lzo v0.0.0-20200203143853-96a758eda86e/go.mod h1:9leZcVcItj6m9/CfHY5Em/iBrCz7js8LcRQGTKEEv2M=
+ github.com/refraction-networking/utls v1.8.2 h1:j4Q1gJj0xngdeH+Ox/qND11aEfhpgoEvV+S9iJ2IdQo=
+-- 
+2.47.0

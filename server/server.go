@@ -13,11 +13,16 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/apernet/quic-go"
+	"github.com/apernet/quic-go/http3"
 
 	snowlink "snowlink.local/api"
 	"snowlink.local/core/auth"
@@ -37,22 +42,35 @@ type Stream interface {
 	Target() string
 }
 
+type userCounter struct {
+	sessions  atomic.Int64
+	streams   atomic.Int64
+	bytesUp   atomic.Uint64
+	bytesDown atomic.Uint64
+}
+
 // Server is a running snowlink server.
 type Server struct {
-	cfg    *Config
-	front  *tlsx.Server
-	keys   map[string]auth.Keys
-	dns    *resolver
-	budget *mux.Budget
-	logger *log.Logger
-	level  int
+	cfg        *Config
+	cfgPtr     atomic.Pointer[Config]
+	front      *tlsx.Server
+	h3Fallback *http3.Server
+	h3Sem      chan struct{}
+	keys       map[string]auth.Keys
+	dns        *resolver
+	budget     *mux.Budget
+	logger     *log.Logger
+	level      int
 
 	mu        sync.Mutex
 	listeners []io.Closer
 	udpAddrs  []net.Addr
+	statsAddr net.Addr
 	hedges    map[hedgeKey]int64
 	hedgeGC   int64
 	sessions  map[*mux.Session]string
+	quicConns map[*quic.Conn]string
+	userStats map[string]*userCounter
 	closed    atomic.Bool
 	wg        sync.WaitGroup
 
@@ -107,10 +125,18 @@ func (s *Server) ServePacket(pc net.PacketConn) error {
 
 // New prepares a server from a validated config.
 func New(cfg *Config) (*Server, error) {
-	s := &Server{cfg: cfg, keys: map[string]auth.Keys{}, dns: newResolver(cfg.DNS),
-		budget:   &mux.Budget{Limit: int64(cfg.Limits.MemoryMB) << 20},
-		logger:   log.New(os.Stderr, "", log.LstdFlags),
-		sessions: map[*mux.Session]string{}}
+	s := &Server{
+		cfg:       cfg,
+		keys:      map[string]auth.Keys{},
+		dns:       newResolver(cfg.DNS),
+		budget:    &mux.Budget{Limit: int64(cfg.Limits.MemoryMB) << 20},
+		logger:    log.New(os.Stderr, "", log.LstdFlags),
+		sessions:  map[*mux.Session]string{},
+		quicConns: map[*quic.Conn]string{},
+		userStats: map[string]*userCounter{},
+		h3Sem:     make(chan struct{}, max(cfg.Limits.MaxFallbacks, 1)),
+	}
+	s.cfgPtr.Store(cfg)
 	switch cfg.LogLevel {
 	case "debug":
 		s.level = 0
@@ -126,12 +152,125 @@ func New(cfg *Config) (*Server, error) {
 		psk, _ := snowlink.DecodeKey(u.Key)
 		k := auth.Derive(psk)
 		s.keys[u.Name] = k
+		s.userStats[u.Name] = &userCounter{}
 		users = append(users, tlsx.User{Name: u.Name, Keys: k})
 	}
-	s.front = tlsx.NewServer(tlsx.ServerConfig{Users: users, Cert: cfg.Certs, Fallback: cfg.Cover.Upstream})
+	s.front = tlsx.NewServer(tlsx.ServerConfig{
+		Users:              users,
+		Cert:               cfg.Certs,
+		Fallback:           cfg.Cover.Upstream,
+		MaxFallbacks:       cfg.Limits.MaxFallbacks,
+		AllowHTTP2Fallback: cfg.Cover.HTTP2,
+	})
+	s.h3Fallback = s.newH3Fallback(cfg.Cover.Upstream)
 	d := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
 	s.DialTarget = d.DialContext
 	return s, nil
+}
+
+func (s *Server) config() *Config {
+	if c := s.cfgPtr.Load(); c != nil {
+		return c
+	}
+	return s.cfg
+}
+
+// Reload atomically applies updated users, outbound ACLs, limits, and
+// subscription settings from a validated Config without restarting listeners
+// or disconnecting existing sessions.
+func (s *Server) Reload(newCfg *Config) error {
+	if newCfg == nil {
+		return errors.New("server: nil reload config")
+	}
+	newKeys := make(map[string]auth.Keys, len(newCfg.Users))
+	var tlsUsers []tlsx.User
+	for _, u := range newCfg.Users {
+		psk, err := snowlink.DecodeKey(u.Key)
+		if err != nil {
+			return fmt.Errorf("reload: user %s: %w", u.Name, err)
+		}
+		k := auth.Derive(psk)
+		newKeys[u.Name] = k
+		tlsUsers = append(tlsUsers, tlsx.User{Name: u.Name, Keys: k})
+	}
+	// Preserve live CertStore / ACME manager and listen lists from startup config.
+	cur := s.config()
+	merged := *newCfg
+	merged.Certs = cur.Certs
+	merged.acme = cur.acme
+	merged.ListenTCP = cur.ListenTCP
+	merged.ListenUDP = cur.ListenUDP
+
+	s.mu.Lock()
+	s.keys = newKeys
+	for _, u := range merged.Users {
+		if _, ok := s.userStats[u.Name]; !ok {
+			s.userStats[u.Name] = &userCounter{}
+		}
+	}
+	s.cfgPtr.Store(&merged)
+	s.mu.Unlock()
+	s.front.SetUsers(tlsUsers)
+	s.logf(1, "reloaded config: %d user(s)", len(merged.Users))
+	return nil
+}
+
+func (s *Server) getUserCounter(user string) *userCounter {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	uc := s.userStats[user]
+	if uc == nil {
+		uc = &userCounter{}
+		s.userStats[user] = uc
+	}
+	return uc
+}
+
+func (s *Server) tryAcquireSession(user string) bool {
+	cfg := s.config()
+	perUserMax := cfg.Limits.MaxSessionsPerUser
+	for _, u := range cfg.Users {
+		if u.Name == user && u.MaxSessions > 0 {
+			perUserMax = u.MaxSessions
+			break
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.nSessions.Load() >= int64(cfg.Limits.MaxSessions) {
+		return false
+	}
+	uc := s.userStats[user]
+	if uc == nil {
+		uc = &userCounter{}
+		s.userStats[user] = uc
+	}
+	if perUserMax > 0 && uc.sessions.Load() >= int64(perUserMax) {
+		return false
+	}
+	s.nSessions.Add(1)
+	uc.sessions.Add(1)
+	return true
+}
+
+func (s *Server) releaseSession(user string) {
+	s.nSessions.Add(-1)
+	s.getUserCounter(user).sessions.Add(-1)
+}
+
+func (s *Server) userMaxUDPBps(user string) uint64 {
+	cfg := s.config()
+	mbps := cfg.Limits.MaxUDPMbps
+	for _, u := range cfg.Users {
+		if u.Name == user && u.MaxUDPMbps > 0 {
+			mbps = u.MaxUDPMbps
+			break
+		}
+	}
+	if mbps <= 0 {
+		return 0
+	}
+	return uint64(mbps) * 125000
 }
 
 func (s *Server) logf(level int, format string, args ...any) {
@@ -188,13 +327,24 @@ func (s *Server) Start() error {
 			s.Close()
 			return err
 		}
-		s.mu.Lock()
-		s.listeners = append(s.listeners, ln)
-		s.mu.Unlock()
-		go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		muxHTTP := http.NewServeMux()
+		muxHTTP.HandleFunc("/metrics", s.handleMetrics)
+		muxHTTP.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(s.Stats())
-		}))
+		})
+		srv := &http.Server{
+			Handler:           muxHTTP,
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       15 * time.Second,
+			WriteTimeout:      10 * time.Second,
+			IdleTimeout:       30 * time.Second,
+		}
+		s.mu.Lock()
+		s.statsAddr = ln.Addr()
+		s.listeners = append(s.listeners, srv)
+		s.mu.Unlock()
+		go srv.Serve(ln)
 	}
 	return nil
 }
@@ -228,7 +378,40 @@ func (s *Server) Addrs() []net.Addr {
 	return out
 }
 
-// Close stops the server.
+// StatsAddr returns the bound stats/metrics listener address, or nil if disabled.
+func (s *Server) StatsAddr() net.Addr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.statsAddr
+}
+
+// Shutdown stops accepting new connections, drains active TCP mux sessions
+// until ctx expires or all sessions exit, then closes all remaining resources.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.closed.Store(true)
+	s.mu.Lock()
+	ls := s.listeners
+	s.listeners = nil
+	for sess := range s.sessions {
+		sess.Drain()
+	}
+	s.mu.Unlock()
+	for _, l := range ls {
+		l.Close()
+	}
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for s.nSessions.Load() > 0 {
+		select {
+		case <-ctx.Done():
+			return s.Close()
+		case <-tick.C:
+		}
+	}
+	return s.Close()
+}
+
+// Close stops the server immediately.
 func (s *Server) Close() error {
 	s.closed.Store(true)
 	if s.cfg.acme != nil {
@@ -242,23 +425,100 @@ func (s *Server) Close() error {
 	for sess := range s.sessions {
 		sess.Close()
 	}
+	for qc := range s.quicConns {
+		qc.CloseWithError(0, "server closing")
+	}
 	s.mu.Unlock()
+	if s.h3Fallback != nil {
+		s.h3Fallback.Close()
+	}
 	return nil
+}
+
+// UserStats is per-user live statistics.
+type UserStats struct {
+	Sessions  int64  `json:"sessions"`
+	Streams   int64  `json:"streams"`
+	BytesUp   uint64 `json:"bytes_up"`
+	BytesDown uint64 `json:"bytes_down"`
 }
 
 // Stats is a JSON snapshot.
 type Stats struct {
-	Sessions   int64  `json:"sessions"`
-	Streams    int64  `json:"streams"`
-	Fallbacks  int64  `json:"fallbacks"`
-	BytesUp    uint64 `json:"bytes_up"`
-	BytesDown  uint64 `json:"bytes_down"`
-	WindowUsed int64  `json:"window_growth_bytes"`
+	Sessions   int64                `json:"sessions"`
+	Streams    int64                `json:"streams"`
+	Fallbacks  int64                `json:"fallbacks"`
+	AuthFails  int64                `json:"auth_fails"`
+	BytesUp    uint64               `json:"bytes_up"`
+	BytesDown  uint64               `json:"bytes_down"`
+	WindowUsed int64                `json:"window_growth_bytes"`
+	Users      map[string]UserStats `json:"users,omitempty"`
 }
 
 func (s *Server) Stats() Stats {
-	return Stats{Sessions: s.nSessions.Load(), Streams: s.nStreams.Load(), Fallbacks: s.nFallback.Load(),
-		BytesUp: s.bytesUp.Load(), BytesDown: s.bytesDown.Load(), WindowUsed: s.budget.Used()}
+	up := s.bytesUp.Load()
+	down := s.bytesDown.Load()
+	s.mu.Lock()
+	users := make(map[string]UserStats, len(s.userStats))
+	for name, uc := range s.userStats {
+		users[name] = UserStats{
+			Sessions:  uc.sessions.Load(),
+			Streams:   uc.streams.Load(),
+			BytesUp:   uc.bytesUp.Load(),
+			BytesDown: uc.bytesDown.Load(),
+		}
+	}
+	for sess, uname := range s.sessions {
+		si, so := sess.BytesIn.Load(), sess.BytesOut.Load()
+		up += si
+		down += so
+		us := users[uname]
+		us.BytesUp += si
+		us.BytesDown += so
+		users[uname] = us
+	}
+	s.mu.Unlock()
+	return Stats{
+		Sessions:   s.nSessions.Load(),
+		Streams:    s.nStreams.Load(),
+		Fallbacks:  s.nFallback.Load(),
+		AuthFails:  s.nAuthFail.Load(),
+		BytesUp:    up,
+		BytesDown:  down,
+		WindowUsed: s.budget.Used(),
+		Users:      users,
+	}
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	st := s.Stats()
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	fmt.Fprintf(w, "# TYPE snowlink_sessions gauge\nsnowlink_sessions %d\n", st.Sessions)
+	fmt.Fprintf(w, "# TYPE snowlink_streams gauge\nsnowlink_streams %d\n", st.Streams)
+	fmt.Fprintf(w, "# TYPE snowlink_fallbacks_total counter\nsnowlink_fallbacks_total %d\n", st.Fallbacks)
+	fmt.Fprintf(w, "# TYPE snowlink_auth_fails_total counter\nsnowlink_auth_fails_total %d\n", st.AuthFails)
+	fmt.Fprintf(w, "# TYPE snowlink_bytes_up_total counter\nsnowlink_bytes_up_total %d\n", st.BytesUp)
+	fmt.Fprintf(w, "# TYPE snowlink_bytes_down_total counter\nsnowlink_bytes_down_total %d\n", st.BytesDown)
+	fmt.Fprintf(w, "# TYPE snowlink_window_growth_bytes gauge\nsnowlink_window_growth_bytes %d\n", st.WindowUsed)
+	names := make([]string, 0, len(st.Users))
+	for n := range st.Users {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	if len(names) > 0 {
+		fmt.Fprintln(w, "# TYPE snowlink_user_sessions gauge")
+		for _, n := range names {
+			fmt.Fprintf(w, "snowlink_user_sessions{user=%q} %d\n", n, st.Users[n].Sessions)
+		}
+		fmt.Fprintln(w, "# TYPE snowlink_user_bytes_up_total counter")
+		for _, n := range names {
+			fmt.Fprintf(w, "snowlink_user_bytes_up_total{user=%q} %d\n", n, st.Users[n].BytesUp)
+		}
+		fmt.Fprintln(w, "# TYPE snowlink_user_bytes_down_total counter")
+		for _, n := range names {
+			fmt.Fprintf(w, "snowlink_user_bytes_down_total{user=%q} %d\n", n, st.Users[n].BytesDown)
+		}
+	}
 }
 
 func (s *Server) acceptLoop(ln net.Listener) {
@@ -288,10 +548,12 @@ func (s *Server) acceptLoop(ln net.Listener) {
 }
 
 func (s *Server) handleConn(c net.Conn) {
-	sockopt.TuneServer(c, s.cfg.Congestion, s.cfg.NotsentLowat)
-	if s.nSessions.Load() >= int64(s.cfg.Limits.MaxSessions) {
-		// over capacity: still look like the cover site
-		s.front.Handshake(c)
+	cfg := s.config()
+	sockopt.TuneServer(c, cfg.Congestion, cfg.NotsentLowat)
+	if s.nSessions.Load() >= int64(cfg.Limits.MaxSessions) {
+		// over capacity: serve as the cover site without authenticating or leaking the FD
+		s.nFallback.Add(1)
+		s.front.FallbackConn(c)
 		return
 	}
 	tc, user, err := s.front.Handshake(c)
@@ -300,16 +562,24 @@ func (s *Server) handleConn(c net.Conn) {
 			s.nFallback.Add(1)
 			s.logf(0, "fallback %s", c.RemoteAddr())
 		} else {
+			s.nAuthFail.Add(1)
 			s.logf(0, "handshake %s: %v", c.RemoteAddr(), err)
 		}
 		return
 	}
+	if !s.tryAcquireSession(user) {
+		s.logf(2, "session rejected (capacity) %s user=%s", c.RemoteAddr(), user)
+		tc.Close()
+		return
+	}
+	cfg = s.config()
 	sess := mux.NewSession(tc, mux.Config{
 		Hello:       true,
 		Budget:      s.budget,
-		MaxStreams:  s.cfg.Limits.MaxStreamsPerSession,
-		Padding:     boolOr(s.cfg.Padding, true),
-		InnerTLSPad: boolOr(s.cfg.InnerTLSPad, true),
+		MaxStreams:  cfg.Limits.MaxStreamsPerSession,
+		Padding:     boolOr(cfg.Padding, true),
+		PadTargets:  cfg.PadTargets,
+		InnerTLSPad: boolOr(cfg.InnerTLSPad, true),
 		// the client probes; the server only needs a generous stall timeout
 		StallTimeout: 60 * time.Second,
 		// Only the client pings (every 15-30 s). Fewer idle round trips keep the
@@ -321,15 +591,18 @@ func (s *Server) handleConn(c net.Conn) {
 	s.mu.Lock()
 	s.sessions[sess] = user
 	s.mu.Unlock()
-	s.nSessions.Add(1)
 	s.logf(0, "session %s user=%s", c.RemoteAddr(), user)
 	defer func() {
 		s.mu.Lock()
 		delete(s.sessions, sess)
 		s.mu.Unlock()
-		s.nSessions.Add(-1)
-		s.bytesUp.Add(sess.BytesIn.Load())
-		s.bytesDown.Add(sess.BytesOut.Load())
+		si, so := sess.BytesIn.Load(), sess.BytesOut.Load()
+		s.bytesUp.Add(si)
+		s.bytesDown.Add(so)
+		uc := s.getUserCounter(user)
+		uc.bytesUp.Add(si)
+		uc.bytesDown.Add(so)
+		s.releaseSession(user)
 	}()
 	for {
 		st, err := sess.Accept()
@@ -343,7 +616,12 @@ func (s *Server) handleConn(c net.Conn) {
 // HandleStream serves one proxy stream.
 func (s *Server) HandleStream(st Stream, user string) {
 	s.nStreams.Add(1)
-	defer s.nStreams.Add(-1)
+	uc := s.getUserCounter(user)
+	uc.streams.Add(1)
+	defer func() {
+		uc.streams.Add(-1)
+		s.nStreams.Add(-1)
+	}()
 	if hs, ok := st.(interface{ Hedge() uint64 }); ok && hs.Hedge() != 0 {
 		if !s.hedgeFirst(user, hs.Hedge()) {
 			st.Reset(frame.CodeDuplicate, "")
@@ -401,6 +679,8 @@ func (s *Server) hedgeFirst(user string, id uint64) bool {
 func errCode(err error) byte {
 	var dnsErr *net.DNSError
 	switch {
+	case errors.Is(err, errForbidden):
+		return frame.CodeForbidden
 	case errors.As(err, &dnsErr), errors.Is(err, errNoAddr):
 		return frame.CodeResolve
 	case errors.Is(err, errConnRefused):
@@ -416,13 +696,23 @@ func errCode(err error) byte {
 var errForbidden = errors.New("target forbidden by server policy")
 
 func (s *Server) resolveTarget(ctx context.Context, target string) ([]netip.AddrPort, error) {
+	cfg := s.config()
 	host, ps, err := net.SplitHostPort(target)
 	if err != nil {
 		return nil, err
 	}
 	port, err := strconv.Atoi(ps)
-	if err != nil {
-		return nil, err
+	if err != nil || port < 0 || port > 65535 {
+		return nil, errForbidden
+	}
+	if _, blocked := cfg.Outbound.blockPortSet[port]; blocked {
+		return nil, errForbidden
+	}
+	normHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	for _, dom := range cfg.Outbound.blockDoms {
+		if normHost == dom || strings.HasSuffix(normHost, "."+dom) {
+			return nil, errForbidden
+		}
 	}
 	ips, err := s.dns.lookup(ctx, host)
 	if err != nil {
@@ -430,7 +720,10 @@ func (s *Server) resolveTarget(ctx context.Context, target string) ([]netip.Addr
 	}
 	var out []netip.AddrPort
 	for _, ip := range ips {
-		if !s.cfg.Outbound.AllowPrivate && isPrivate(ip) {
+		if !cfg.Outbound.AllowPrivate && isPrivate(ip) {
+			continue
+		}
+		if ipBlocked(ip, cfg.Outbound.blockPrefixes) {
 			continue
 		}
 		out = append(out, netip.AddrPortFrom(ip, uint16(port)))
@@ -439,6 +732,16 @@ func (s *Server) resolveTarget(ctx context.Context, target string) ([]netip.Addr
 		return nil, errForbidden
 	}
 	return out, nil
+}
+
+func ipBlocked(ip netip.Addr, prefixes []netip.Prefix) bool {
+	ip = ip.Unmap()
+	for _, p := range prefixes {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) dialTarget(target string) (net.Conn, error) {
@@ -535,6 +838,9 @@ func (s *Server) relayTCP(st Stream) {
 
 // speed sends N authenticated bytes for the UDP/TCP comparison probe (spec §9.4).
 func (s *Server) speed(st Stream) {
+	if ds, ok := st.(interface{ SetDeadline(time.Time) error }); ok {
+		ds.SetDeadline(time.Now().Add(30 * time.Second))
+	}
 	var n uint32
 	h := make([]byte, 4)
 	if _, err := io.ReadFull(st, h); err != nil {
@@ -560,6 +866,11 @@ func (s *Server) speed(st Stream) {
 	st.CloseWrite()
 	io.Copy(io.Discard, st)
 	st.Close()
+}
+
+type udpCacheEntry struct {
+	ap  netip.AddrPort
+	exp time.Time
 }
 
 // ---- UDP association over a stream ----
@@ -589,8 +900,14 @@ func (s *Server) relayUDP(st Stream) {
 				return
 			}
 			last.Store(time.Now().UnixNano())
-			a, _ := frame.AppendAddr(buf[:2:300], netip.AddrPortFrom(from.Addr().Unmap(), from.Port()).String())
+			a, err := frame.AppendAddr(buf[:2:300], netip.AddrPortFrom(from.Addr().Unmap(), from.Port()).String())
+			if err != nil {
+				continue
+			}
 			alen := len(a) - 2
+			if alen+n > 65535 {
+				continue // skip oversized datagram that would overflow 2-byte length prefix
+			}
 			start := 300 - alen - 2
 			copy(buf[start+2:], a[2:])
 			binary.BigEndian.PutUint16(buf[start:], uint16(alen+n))
@@ -600,7 +917,7 @@ func (s *Server) relayUDP(st Stream) {
 		}
 	}()
 	rb := make([]byte, 65535+2)
-	cache := map[string]netip.AddrPort{}
+	cache := map[string]udpCacheEntry{}
 	for {
 		if _, err := io.ReadFull(st, rb[:2]); err != nil {
 			return
@@ -614,48 +931,50 @@ func (s *Server) relayUDP(st Stream) {
 		if err != nil {
 			return
 		}
-		ap, ok := cache[target]
-		if !ok {
+		now := time.Now()
+		ent, ok := cache[target]
+		if !ok || now.After(ent.exp) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			aps, err := s.resolveTarget(ctx, target)
 			cancel()
 			if err != nil {
 				continue
 			}
-			ap = aps[0]
+			ent = udpCacheEntry{ap: aps[0], exp: now.Add(60 * time.Second)}
 			if len(cache) > 1024 {
-				cache = map[string]netip.AddrPort{}
+				cache = map[string]udpCacheEntry{}
 			}
-			cache[target] = ap
+			cache[target] = ent
 		}
-		pc.WriteToUDPAddrPort(rb[k:l], ap)
+		pc.WriteToUDPAddrPort(rb[k:l], ent.ap)
 	}
 }
 
 // URI renders a share URI for a user.
 func (s *Server) URI(user, host string) (string, error) {
-	for _, u := range s.cfg.Users {
+	cfg := s.config()
+	for _, u := range cfg.Users {
 		if u.Name != user {
 			continue
 		}
 		c := snowlink.ClientConfig{Name: user, Server: host, Key: u.Key}
-		if s.cfg.TLS.ServerName != host {
-			c.SNI = s.cfg.TLS.ServerName
+		if cfg.TLS.ServerName != host {
+			c.SNI = cfg.TLS.ServerName
 		}
-		if s.cfg.Certs.SelfSigned() {
-			c.CertPin = base64.RawURLEncoding.EncodeToString(s.cfg.Certs.Pin())
+		if cfg.Certs.SelfSigned() {
+			c.CertPin = base64.RawURLEncoding.EncodeToString(cfg.Certs.Pin())
 		}
-		for _, a := range s.cfg.ListenTCP {
+		for _, a := range cfg.ListenTCP {
 			if p := portOf(a); p > 0 && !contains(c.Ports, p) {
 				c.Ports = append(c.Ports, p)
 			}
 		}
-		for _, a := range s.cfg.ListenUDP {
+		for _, a := range cfg.ListenUDP {
 			if p := portOf(a); p > 0 && !contains(c.UDPPorts, p) {
 				c.UDPPorts = append(c.UDPPorts, p)
 			}
 		}
-		if lo, hi, err := parseHopRange(s.cfg.UDPHopPorts); err == nil && len(c.UDPPorts) > 0 {
+		if lo, hi, err := parseHopRange(cfg.UDPHopPorts); err == nil && len(c.UDPPorts) > 0 {
 			for p := lo; p <= hi; p++ {
 				if !contains(c.UDPPorts, p) {
 					c.UDPPorts = append(c.UDPPorts, p)

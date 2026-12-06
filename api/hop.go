@@ -28,8 +28,8 @@ const hopRecvQueue = 1024
 var hopMinInterval = 5 * time.Second // var for tests
 
 type hopPacket struct {
-	b []byte
-	n int
+	bp *[]byte
+	n  int
 }
 
 type hopConn struct {
@@ -43,6 +43,7 @@ type hopConn struct {
 	cur     net.PacketConn
 	prev    net.PacketConn
 	port    int
+	target  *net.UDPAddr
 	closed  bool
 	recv    chan hopPacket
 	done    chan struct{}
@@ -57,13 +58,14 @@ func newHopConn(first net.PacketConn, newSock func() (net.PacketConn, error), ip
 	if every < hopMinInterval {
 		every = hopMinInterval
 	}
+	port := ports[rand.IntN(len(ports))]
 	h := &hopConn{
 		newSock: newSock, ip: ip, ports: ports, raddr: raddr, every: every,
-		cur: first, port: ports[rand.IntN(len(ports))],
+		cur: first, port: port, target: &net.UDPAddr{IP: ip, Port: port},
 		recv: make(chan hopPacket, hopRecvQueue), done: make(chan struct{}),
 		rdlWake: make(chan struct{}, 1),
 	}
-	h.pool.New = func() any { return make([]byte, 2048) }
+	h.pool.New = func() any { b := make([]byte, 2048); return &b }
 	go h.reader(first)
 	go h.loop()
 	return h
@@ -71,22 +73,28 @@ func newHopConn(first net.PacketConn, newSock func() (net.PacketConn, error), ip
 
 func (h *hopConn) reader(pc net.PacketConn) {
 	for {
-		b := h.pool.Get().([]byte)
-		n, _, err := pc.ReadFrom(b)
+		bp := h.pool.Get().(*[]byte)
+		b := *bp
+		n, from, err := pc.ReadFrom(b)
 		if err != nil {
-			h.pool.Put(b)
+			h.pool.Put(bp)
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() {
 				continue
 			}
 			return // socket closed (hopped away or connection closed)
 		}
+		if ua, ok := from.(*net.UDPAddr); ok && len(h.ip) > 0 && !ua.IP.Equal(h.ip) {
+			h.pool.Put(bp)
+			continue
+		}
 		select {
-		case h.recv <- hopPacket{b: b, n: n}:
+		case h.recv <- hopPacket{bp: bp, n: n}:
 		case <-h.done:
+			h.pool.Put(bp)
 			return
 		default:
-			h.pool.Put(b) // receiver is behind: drop like a full socket buffer would
+			h.pool.Put(bp) // receiver is behind: drop like a full socket buffer would
 		}
 	}
 }
@@ -110,6 +118,7 @@ func (h *hopConn) hop() {
 		// keep the current socket; only the destination port changes
 		h.mu.Lock()
 		h.port = h.ports[rand.IntN(len(h.ports))]
+		h.target = &net.UDPAddr{IP: h.ip, Port: h.port}
 		h.mu.Unlock()
 		return
 	}
@@ -122,6 +131,7 @@ func (h *hopConn) hop() {
 	old := h.prev
 	h.prev, h.cur = h.cur, pc
 	h.port = h.ports[rand.IntN(len(h.ports))]
+	h.target = &net.UDPAddr{IP: h.ip, Port: h.port}
 	h.hops++
 	h.mu.Unlock()
 	if old != nil {
@@ -153,10 +163,13 @@ func (h *hopConn) ReadFrom(b []byte) (int, net.Addr, error) {
 			if t != nil {
 				t.Stop()
 			}
-			n := copy(b, p.b[:p.n])
-			h.pool.Put(p.b)
+			n := copy(b, (*p.bp)[:p.n])
+			h.pool.Put(p.bp)
 			return n, h.raddr, nil
 		case <-h.done:
+			if t != nil {
+				t.Stop()
+			}
 			return 0, nil, net.ErrClosed
 		case <-tc:
 			return 0, nil, os.ErrDeadlineExceeded
@@ -170,12 +183,12 @@ func (h *hopConn) ReadFrom(b []byte) (int, net.Addr, error) {
 
 func (h *hopConn) WriteTo(b []byte, _ net.Addr) (int, error) {
 	h.mu.Lock()
-	pc, port, closed := h.cur, h.port, h.closed
+	pc, target, closed := h.cur, h.target, h.closed
 	h.mu.Unlock()
 	if closed {
 		return 0, net.ErrClosed
 	}
-	return pc.WriteTo(b, &net.UDPAddr{IP: h.ip, Port: port})
+	return pc.WriteTo(b, target)
 }
 
 func (h *hopConn) Close() error {

@@ -158,3 +158,32 @@ func TestSubscriptionURLValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestSubscriptionDeleteDuringUpdateNoCorruption(t *testing.T) {
+	s, _ := Open(t.TempDir())
+	sub1, err := s.AddSubscription("sub1", "https://s1.example/sub", 12, "direct")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub2, err := s.AddSubscription("sub2", "https://s2.example/sub", 12, "direct")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetch := func(ctx context.Context, rawURL, via string) ([]byte, error) {
+		// Delete sub1 while its fetch is in flight; sub2 shifts into index 0.
+		if err := s.DeleteSubscription(sub1.ID); err != nil {
+			t.Errorf("delete during fetch: %v", err)
+		}
+		return nil, errors.New("network failed")
+	}
+	if _, err := s.UpdateSubscription(context.Background(), sub1.ID, fetch); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("want ErrNotExist, got %v", err)
+	}
+	subs := s.Subscriptions()
+	if len(subs) != 1 || subs[0].ID != sub2.ID {
+		t.Fatalf("unexpected subs: %+v", subs)
+	}
+	if subs[0].LastError != "" || !subs[0].LastUpdate.IsZero() {
+		t.Fatalf("sub2 corrupted by deleted sub1 update: %+v", subs[0])
+	}
+}

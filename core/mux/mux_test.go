@@ -3,11 +3,15 @@ package mux
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"testing"
 	"time"
+
+	"snowlink.local/core/frame"
 )
 
 func tcpPair(t testing.TB) (net.Conn, net.Conn) {
@@ -294,5 +298,221 @@ func TestFirstWindowAndBudgetRelease(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if u := bud.Used(); u != 0 {
 		t.Fatalf("budget leaked: %d", u)
+	}
+}
+
+func TestSynChDoubleCloseNoPanic(t *testing.T) {
+	for i := 0; i < 64; i++ {
+		c, s := pair(t, Config{}, Config{})
+		go func() {
+			st, err := s.Accept()
+			if err != nil {
+				return
+			}
+			st.SynAck()
+		}()
+		st, err := c.Open(frame.KindTCP, "race.test:80")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); st.flushSYN() }()
+		go func() { defer wg.Done(); time.Sleep(time.Millisecond); st.Close() }()
+		wg.Wait()
+		c.Close()
+		s.Close()
+	}
+}
+
+func TestWriteDeadlineDoesNotDropSYN(t *testing.T) {
+	c, s := pair(t, Config{}, Config{})
+	defer c.Close()
+	defer s.Close()
+	go echo(s)
+	st, err := c.Open(frame.KindTCP, "deadline.test:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Expired write deadline before first Write must fail WITHOUT consuming synSent.
+	st.SetWriteDeadline(time.Now().Add(-time.Second))
+	if _, err := st.Write([]byte("nope")); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("want deadline exceeded, got %v", err)
+	}
+	st.SetWriteDeadline(time.Time{})
+	if _, err := st.Write([]byte("ok")); err != nil {
+		t.Fatalf("write after clearing deadline failed: %v", err)
+	}
+	st.CloseWrite()
+	got, err := io.ReadAll(st)
+	if err != nil || string(got) != "ok" {
+		t.Fatalf("got %q err %v (SYN dropped?)", got, err)
+	}
+}
+
+func TestReadFromServerSpeaksFirstNoDeadlock(t *testing.T) {
+	c, s := pair(t, Config{}, Config{})
+	defer c.Close()
+	defer s.Close()
+	go func() {
+		st, err := s.Accept()
+		if err != nil {
+			return
+		}
+		st.SynAck()
+		st.Write([]byte("SSH-2.0-banner\n"))
+		io.Copy(io.Discard, st)
+		st.Close()
+	}()
+	st, err := c.Open(frame.KindTCP, "ssh.test:22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, pw := io.Pipe()
+	// Start io.Copy(st, pr) while pr is blocked waiting for server banner.
+	copyDone := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(st, pr)
+		copyDone <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+	st.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 64)
+	n, err := st.Read(buf)
+	if err != nil || string(buf[:n]) != "SSH-2.0-banner\n" {
+		t.Fatalf("banner read failed: %q %v", buf[:n], err)
+	}
+	pw.Close()
+	<-copyDone
+}
+
+func TestStreamZeroSYNAndOversizedPingRejected(t *testing.T) {
+	// Stream ID 0 SYN must close session with ErrBadFrame.
+	a, b := net.Pipe()
+	ss := NewSession(b, Config{})
+	defer ss.Close()
+	var hdr [frame.HeaderLen]byte
+	frame.PutHeader(hdr[:], frame.SYN, 0, 1)
+	a.Write(append(hdr[:], frame.KindTCP))
+	select {
+	case <-ss.Closed():
+		if !errors.Is(ss.Err(), frame.ErrBadFrame) {
+			t.Fatalf("stream 0 SYN: got err %v, want ErrBadFrame", ss.Err())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream 0 SYN did not close session")
+	}
+	a.Close()
+
+	// Oversized Ping (>64 bytes) must close session with ErrBadFrame.
+	a2, b2 := net.Pipe()
+	ss2 := NewSession(b2, Config{})
+	defer ss2.Close()
+	frame.PutHeader(hdr[:], frame.Ping, 0, 128)
+	go func() {
+		a2.Write(append(hdr[:], make([]byte, 128)...))
+	}()
+	select {
+	case <-ss2.Closed():
+		if !errors.Is(ss2.Err(), frame.ErrBadFrame) {
+			t.Fatalf("oversized ping: got err %v, want ErrBadFrame", ss2.Err())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("oversized ping did not close session")
+	}
+	a2.Close()
+}
+
+func TestControlQueueOverflowClosesSession(t *testing.T) {
+	a, b := net.Pipe()
+	ss := NewSession(b, Config{MaxControlQueue: 1024})
+	defer ss.Close()
+	defer a.Close()
+	// Flood Ping frames without reading Pong responses from a; server's hi queue must overflow.
+	var hdr [frame.HeaderLen]byte
+	frame.PutHeader(hdr[:], frame.Ping, 0, 8)
+	ping := append(hdr[:], make([]byte, 8)...)
+	go func() {
+		for i := 0; i < 1000; i++ {
+			if _, err := a.Write(ping); err != nil {
+				return
+			}
+		}
+	}()
+	select {
+	case <-ss.Closed():
+		if !errors.Is(ss.Err(), ErrControlOverflow) {
+			t.Fatalf("expected ErrControlOverflow, got %v", ss.Err())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("control queue overflow not enforced")
+	}
+}
+
+func TestSettingsTLVPaddingNegotiation(t *testing.T) {
+	want := [][2]int{{400, 800}, {600, 1200}}
+	c, s := pair(t, Config{}, Config{Hello: true, PadTargets: want})
+	defer c.Close()
+	defer s.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		c.wmu.Lock()
+		got := append([][2]int(nil), c.padTargets...)
+		c.wmu.Unlock()
+		if len(got) == 2 && got[0] == want[0] && got[1] == want[1] {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("client did not adopt server PadTargets from Settings TLV")
+}
+
+func TestRingBufferWraparound(t *testing.T) {
+	c, s := pair(t, Config{}, Config{})
+	defer c.Close()
+	defer s.Close()
+	go func() {
+		st, err := s.Accept()
+		if err != nil {
+			return
+		}
+		st.SynAck()
+		chunk := make([]byte, 137)
+		for i := range chunk {
+			chunk[i] = byte(i)
+		}
+		for i := 0; i < 500; i++ {
+			if _, err := st.Write(chunk); err != nil {
+				return
+			}
+		}
+		st.CloseWrite()
+	}()
+	st, err := c.Open(frame.KindTCP, "ring.test:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.flushSYN()
+	var got []byte
+	buf := make([]byte, 53) // prime size to force wraparound across ring boundaries
+	for {
+		n, err := st.Read(buf)
+		if n > 0 {
+			got = append(got, buf[:n]...)
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(got) != 500*137 {
+		t.Fatalf("len=%d want %d", len(got), 500*137)
+	}
+	for i := 0; i < len(got); i++ {
+		if got[i] != byte(i%137) {
+			t.Fatalf("mismatch at byte %d: got %d want %d", i, got[i], byte(i%137))
+		}
 	}
 }

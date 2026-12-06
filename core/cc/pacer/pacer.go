@@ -66,7 +66,11 @@ func (p *Pacer) TimeUntilSend() monotime.Time {
 		return 0
 	}
 	diff := 1e9 * uint64(p.maxDatagramSize-p.budgetAtLastSent)
-	bw := uint64(p.getBandwidth())
+	bwVal := p.getBandwidth()
+	if bwVal <= 0 {
+		return p.lastSentTime.Add(congestion.MinPacingDelay)
+	}
+	bw := uint64(bwVal)
 	// We might need to round up this value.
 	// Otherwise, we might have a budget (slightly) smaller than the datagram size when the timer expires.
 	d := diff / bw

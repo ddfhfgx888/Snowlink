@@ -26,10 +26,18 @@ func OpenDevice(c DeviceConfig) (*Opened, error) {
 		logf = func(string, ...any) {}
 	}
 	if c.FD >= 0 {
-		if err := unix.SetNonblock(c.FD, true); err != nil {
+		// Dup the caller-owned fd (e.g. Android VpnService fd) so closing the
+		// TUN stack during profile switches does not invalidate the original fd.
+		dupFD, err := unix.Dup(c.FD)
+		if err != nil {
+			return nil, fmt.Errorf("dup tun fd: %w", err)
+		}
+		unix.CloseOnExec(dupFD)
+		if err := unix.SetNonblock(dupFD, true); err != nil {
+			unix.Close(dupFD)
 			return nil, err
 		}
-		f := os.NewFile(uintptr(c.FD), "tun")
+		f := os.NewFile(uintptr(dupFD), "tun")
 		return &Opened{Device: f, IPv6: c.Addr6.IsValid()}, nil
 	}
 	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)

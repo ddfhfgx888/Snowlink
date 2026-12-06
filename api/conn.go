@@ -12,6 +12,7 @@ import (
 
 	"snowlink.local/core/frame"
 	"snowlink.local/core/mux"
+	"snowlink.local/core/pool"
 )
 
 const maxReplay = 64 << 10
@@ -43,6 +44,23 @@ func (t *tcpConn) cur() carrierStream {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.st
+}
+
+func (t *tcpConn) waitSynAck(dl time.Time) error {
+	for {
+		st := t.cur()
+		err := st.WaitSynAck(dl)
+		if err == nil {
+			return nil
+		}
+		if t.waitHedge(st) {
+			continue
+		}
+		if isCarrierFailure(err) && t.tryReopen(st) {
+			continue
+		}
+		return err
+	}
 }
 
 func isCarrierFailure(err error) bool {
@@ -178,23 +196,27 @@ func (t *tcpConn) ReadFrom(r io.Reader) (int64, error) {
 func (t *tcpConn) WriteTo(w io.Writer) (int64, error) {
 	var total int64
 	// first bytes go through Read so the replay logic sees them
-	buf := make([]byte, 16<<10)
+	bp := pool.Get()
+	buf := (*bp)[:16<<10]
 	for !t.hasData() {
 		n, err := t.Read(buf)
 		if n > 0 {
 			k, werr := w.Write(buf[:n])
 			total += int64(k)
 			if werr != nil {
+				pool.Put(bp)
 				return total, werr
 			}
 		}
 		if err != nil {
+			pool.Put(bp)
 			if err == io.EOF {
 				return total, nil
 			}
 			return total, err
 		}
 	}
+	pool.Put(bp)
 	st := t.cur()
 	if wt, ok := st.(io.WriterTo); ok {
 		n, err := wt.WriteTo(countWriter{w, t.c})
@@ -323,7 +345,11 @@ func (t *tcpConn) runHedge() {
 	}
 	t.c.hedges.Add(1)
 	if len(rec) > 0 {
-		b.Write(rec)
+		if _, err := b.Write(rec); err != nil {
+			b.Close()
+			finish()
+			return
+		}
 	}
 	ackA, ackB := make(chan error, 1), make(chan error, 1)
 	deadline := time.Now().Add(20 * time.Second)
@@ -347,40 +373,55 @@ func (t *tcpConn) runHedge() {
 		case errB = <-ackB:
 			gotB = true
 			if errB == nil { // the copy won: switch to it
-				t.mu.Lock()
-				if t.closed {
+				for {
+					t.mu.Lock()
+					if t.closed || !t.recOK || t.gotData {
+						t.mu.Unlock()
+						b.Close()
+						finish()
+						return
+					}
+					if len(t.rec) > replayed {
+						extra := append([]byte(nil), t.rec[replayed:]...)
+						replayed = len(t.rec)
+						t.mu.Unlock()
+						if _, err := b.Write(extra); err != nil {
+							b.Close()
+							finish()
+							return
+						}
+						continue
+					}
+					if !t.rdl.IsZero() {
+						b.SetReadDeadline(t.rdl)
+					}
+					if !t.wdl.IsZero() {
+						b.SetWriteDeadline(t.wdl)
+					}
+					if t.wclosed {
+						b.CloseWrite()
+					}
+					t.st, t.owner = b, ownerB
 					t.mu.Unlock()
-					b.Close()
+					t.c.hedgeWins.Add(1)
+					a.Close()
 					finish()
 					return
 				}
-				if len(t.rec) > replayed {
-					b.Write(t.rec[replayed:])
-				}
-				if !t.rdl.IsZero() {
-					b.SetReadDeadline(t.rdl)
-				}
-				if !t.wdl.IsZero() {
-					b.SetWriteDeadline(t.wdl)
-				}
-				if t.wclosed {
-					b.CloseWrite()
-				}
-				t.st, t.owner = b, ownerB
-				t.mu.Unlock()
-				t.c.hedgeWins.Add(1)
-				a.Close()
-				finish()
-				return
 			}
 		}
 	}
 	// neither was acknowledged: keep whichever was not refused as duplicate
 	if isDup(errA) && !isDup(errB) {
 		t.mu.Lock()
-		t.st, t.owner = b, ownerB
-		t.mu.Unlock()
-		a.Close()
+		if t.closed {
+			t.mu.Unlock()
+			b.Close()
+		} else {
+			t.st, t.owner = b, ownerB
+			t.mu.Unlock()
+			a.Close()
+		}
 	} else {
 		b.Close()
 	}
@@ -411,10 +452,17 @@ type udpConn struct {
 	rmu  sync.Mutex
 	once sync.Once
 	wbuf []byte
+	rbuf []byte
 }
 
 func newUDPConn(c *Client, st carrierStream) *udpConn {
-	return &udpConn{c: c, st: st, br: bufio.NewReaderSize(st, 64<<10), wbuf: make([]byte, 0, 2048)}
+	return &udpConn{
+		c:    c,
+		st:   st,
+		br:   bufio.NewReaderSize(st, 64<<10),
+		wbuf: make([]byte, 0, 2048),
+		rbuf: make([]byte, 2048),
+	}
 }
 
 func (u *udpConn) WriteTo(p []byte, target string) (int, error) {
@@ -446,7 +494,10 @@ func (u *udpConn) ReadFrom(p []byte) (int, string, error) {
 		return 0, "", err
 	}
 	l := int(binary.BigEndian.Uint16(h[:]))
-	rec := make([]byte, l)
+	if cap(u.rbuf) < l {
+		u.rbuf = make([]byte, l)
+	}
+	rec := u.rbuf[:l]
 	if _, err := io.ReadFull(u.br, rec); err != nil {
 		return 0, "", err
 	}

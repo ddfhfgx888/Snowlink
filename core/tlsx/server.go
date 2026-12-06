@@ -10,6 +10,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"sync"
 	"time"
 
@@ -33,6 +35,10 @@ type ServerConfig struct {
 	HandshakeTimeout time.Duration
 	FallbackDial     func(ctx context.Context, network, addr string) (net.Conn, error)
 	FallbackIdle     time.Duration // idle timeout of fallback relays, default 2 min
+	MaxFallbacks     int           // max concurrent fallback relays, default 256
+	// AllowHTTP2Fallback advertises ALPN "h2" alongside "http/1.1" so web
+	// probers can negotiate HTTP/2 (served via built-in 404 or reverse proxy).
+	AllowHTTP2Fallback bool
 }
 
 // ACMETLSALPN is the ALPN protocol of TLS-ALPN-01 challenge handshakes.
@@ -43,9 +49,13 @@ var ErrFallback = errors.New("tlsx: connection served as web site")
 
 // Server authenticates incoming connections.
 type Server struct {
-	cfg ServerConfig
-	tls *tls.Config
-	web *http.Server
+	cfg     ServerConfig
+	mu      sync.RWMutex
+	users   []User
+	tls     *tls.Config
+	web     *http.Server
+	fbSem   chan struct{}
+	webDone sync.Map // *tls.Conn -> chan struct{}
 }
 
 // NewServer creates a server front.
@@ -56,16 +66,26 @@ func NewServer(cfg ServerConfig) *Server {
 	if cfg.FallbackIdle == 0 {
 		cfg.FallbackIdle = 2 * time.Minute
 	}
+	if cfg.MaxFallbacks <= 0 {
+		cfg.MaxFallbacks = 256
+	}
 	if cfg.FallbackDial == nil {
 		d := &net.Dialer{Timeout: 5 * time.Second}
 		cfg.FallbackDial = d.DialContext
 	}
-	s := &Server{cfg: cfg}
+	s := &Server{
+		cfg:   cfg,
+		users: append([]User(nil), cfg.Users...),
+		fbSem: make(chan struct{}, cfg.MaxFallbacks),
+	}
+	nextProtos := []string{"http/1.1"}
+	if cfg.AllowHTTP2Fallback {
+		nextProtos = []string{"h2", "http/1.1"}
+	}
 	s.tls = &tls.Config{
 		MinVersion:     tls.VersionTLS12,
 		GetCertificate: cfg.Cert.GetCertificate,
-		// http/1.1 only: unauthenticated streams are handed to an HTTP/1.1 site
-		NextProtos: []string{"http/1.1"},
+		NextProtos:     nextProtos,
 	}
 	if cfg.Cert.ACMEALPN() {
 		// TLS-ALPN-01 (RFC 8737): the CA offers only "acme-tls/1"; the
@@ -79,13 +99,67 @@ func NewServer(cfg ServerConfig) *Server {
 			return nil, nil
 		}
 	}
+	var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "404 page not found", http.StatusNotFound)
+	})
+	if cfg.Fallback != "" && cfg.AllowHTTP2Fallback {
+		if target, err := url.Parse("http://" + cfg.Fallback); err == nil {
+			rp := httputil.NewSingleHostReverseProxy(target)
+			rp.Transport = &http.Transport{
+				DialContext:         cfg.FallbackDial,
+				IdleConnTimeout:     cfg.FallbackIdle,
+				ResponseHeaderTimeout: 30 * time.Second,
+			}
+			handler = rp
+		}
+	}
+	var protos http.Protocols
+	protos.SetHTTP1(true)
+	if cfg.AllowHTTP2Fallback {
+		protos.SetHTTP2(true)
+	}
 	s.web = &http.Server{
-		ReadHeaderTimeout: 10 * time.Second, IdleTimeout: cfg.FallbackIdle,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "404 page not found", http.StatusNotFound)
-		}),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       cfg.FallbackIdle,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       cfg.FallbackIdle,
+		MaxHeaderBytes:    64 << 10,
+		Protocols:         &protos,
+		TLSConfig:         s.tls,
+		Handler:           handler,
+		ConnState: func(c net.Conn, st http.ConnState) {
+			if st == http.StateClosed || st == http.StateHijacked {
+				if ch, ok := s.webDone.LoadAndDelete(c); ok {
+					close(ch.(chan struct{}))
+				}
+			}
+		},
 	}
 	return s
+}
+
+// SetUsers atomically replaces the authorized user list (for hot reload).
+func (s *Server) SetUsers(users []User) {
+	cp := append([]User(nil), users...)
+	s.mu.Lock()
+	s.users = cp
+	s.mu.Unlock()
+}
+
+// FallbackConn completes TLS and serves conn purely as the cover web site
+// without checking authentication (used when the server is over session capacity).
+func (s *Server) FallbackConn(conn net.Conn) {
+	conn.SetDeadline(time.Now().Add(s.cfg.HandshakeTimeout))
+	tc := tls.Server(conn, s.tls)
+	if err := tc.Handshake(); err != nil {
+		conn.Close()
+		return
+	}
+	if tc.ConnectionState().NegotiatedProtocol == ACMETLSALPN {
+		tc.Close()
+		return
+	}
+	s.startFallback(tc, nil)
 }
 
 // Handshake runs TLS and authenticates conn. On success it returns the TLS
@@ -104,10 +178,16 @@ func (s *Server) Handshake(conn net.Conn) (net.Conn, string, error) {
 		tc.Close() // challenge validated by the handshake itself
 		return nil, "", ErrFallback
 	}
+	if st.NegotiatedProtocol == "h2" {
+		// Snowlink TCP clients only offer http/1.1; h2 is always a cover visitor.
+		// Hand off before reading so net/http receives the raw *tls.Conn intact.
+		s.startFallback(tc, nil)
+		return nil, "", ErrFallback
+	}
 	ekm, err := st.ExportKeyingMaterial(auth.ExporterLabel, nil, 32)
 	if err != nil {
 		// TLS 1.2 without extended master secret: cannot be one of ours
-		go s.fallback(tc, nil)
+		s.startFallback(tc, nil)
 		return nil, "", ErrFallback
 	}
 	hdr := make([]byte, auth.TokenLen+2)
@@ -117,9 +197,12 @@ func (s *Server) Handshake(conn net.Conn) (net.Conn, string, error) {
 	n, err := tc.Read(hdr)
 	user := ""
 	if n == len(hdr) {
-		for i := range s.cfg.Users {
-			if subtle.ConstantTimeCompare(hdr[:auth.TokenLen], auth.Token(&s.cfg.Users[i].Keys, ekm)) == 1 {
-				user = s.cfg.Users[i].Name
+		s.mu.RLock()
+		users := s.users
+		s.mu.RUnlock()
+		for i := range users {
+			if subtle.ConstantTimeCompare(hdr[:auth.TokenLen], auth.Token(&users[i].Keys, ekm)) == 1 {
+				user = users[i].Name
 			}
 		}
 	}
@@ -129,16 +212,32 @@ func (s *Server) Handshake(conn net.Conn) (net.Conn, string, error) {
 			tc.Close() // connected and said nothing
 			return nil, "", ErrFallback
 		}
-		go s.fallback(tc, hdr[:n])
+		s.startFallback(tc, hdr[:n])
 		return nil, "", ErrFallback
 	}
 	pad := int(binary.BigEndian.Uint16(hdr[auth.TokenLen:]))
+	if pad > 4096 {
+		tc.Close()
+		return nil, "", errors.New("tlsx: auth pad too large")
+	}
 	if _, err := io.CopyN(io.Discard, tc, int64(pad)); err != nil {
 		tc.Close()
 		return nil, "", err
 	}
 	conn.SetDeadline(time.Time{})
 	return tc, user, nil
+}
+
+func (s *Server) startFallback(tc *tls.Conn, consumed []byte) {
+	select {
+	case s.fbSem <- struct{}{}:
+		go func() {
+			defer func() { <-s.fbSem }()
+			s.fallback(tc, consumed)
+		}()
+	default:
+		tc.Close()
+	}
 }
 
 type prefixConn struct {
@@ -181,8 +280,16 @@ func (c *closeNotify) Close() error {
 // fallback serves conn (an established TLS connection) as a web visitor:
 // the decrypted stream goes to the configured site, replaying what was
 // already read, or to the built-in server.
-func (s *Server) fallback(conn net.Conn, consumed []byte) {
+func (s *Server) fallback(conn *tls.Conn, consumed []byte) {
 	conn.SetDeadline(time.Time{})
+	if conn.ConnectionState().NegotiatedProtocol == "h2" && len(consumed) == 0 {
+		done := make(chan struct{})
+		s.webDone.Store(conn, done)
+		// Pass raw *tls.Conn so net/http detects TLS + ALPN h2 and serves HTTP/2.
+		_ = s.web.Serve(&oneConn{c: conn, done: done})
+		<-done
+		return
+	}
 	pc := &prefixConn{Conn: conn, r: io.MultiReader(bytes.NewReader(consumed), conn)}
 	if s.cfg.Fallback == "" {
 		done := make(chan struct{})
@@ -206,6 +313,7 @@ func (s *Server) fallback(conn net.Conn, consumed []byte) {
 			src.SetReadDeadline(time.Now().Add(idle))
 			n, err := r.Read(buf)
 			if n > 0 {
+				dst.SetWriteDeadline(time.Now().Add(idle))
 				if _, werr := dst.Write(buf[:n]); werr != nil {
 					break
 				}

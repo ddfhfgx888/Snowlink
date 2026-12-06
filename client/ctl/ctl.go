@@ -27,10 +27,11 @@ import (
 const Version = "0.1.0"
 
 type Server struct {
-	a     *app.App
-	token string
-	ln    net.Listener
-	srv   *http.Server
+	a       *app.App
+	token   string
+	ln      net.Listener
+	srv     *http.Server
+	ctlPath string
 	// TUNAllowed reports whether this process may create a TUN (e.g. is elevated); nil = assume yes.
 	TUNAllowed func() bool
 }
@@ -60,16 +61,27 @@ func Listen(a *app.App, addr, dataDir string) (*Server, Info, error) {
 	go s.srv.Serve(ln)
 	info := Info{API: ln.Addr().String(), Token: s.token}
 	b, _ := json.Marshal(info)
-	tmp := filepath.Join(dataDir, "ctl.json.tmp")
+	ctlPath := filepath.Join(dataDir, "ctl.json")
+	tmp := ctlPath + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		ln.Close()
+		s.srv.Close()
 		return nil, Info{}, err
 	}
-	os.Rename(tmp, filepath.Join(dataDir, "ctl.json"))
+	if err := os.Rename(tmp, ctlPath); err != nil {
+		_ = os.Remove(tmp)
+		s.srv.Close()
+		return nil, Info{}, err
+	}
+	s.ctlPath = ctlPath
 	return s, info, nil
 }
 
-func (s *Server) Close() error { return s.srv.Close() }
+func (s *Server) Close() error {
+	if s.ctlPath != "" {
+		_ = os.Remove(s.ctlPath)
+	}
+	return s.srv.Close()
+}
 
 type apiErr struct {
 	Code    string `json:"error"`

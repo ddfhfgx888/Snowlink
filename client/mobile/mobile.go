@@ -178,7 +178,13 @@ func (c *Core) DeleteProfile(id string) string { return errStr(c.a.Store().Delet
 func (c *Core) SetActive(id string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	return errStr(c.a.Activate(ctx, id))
+	if err := c.a.Activate(ctx, id); err != nil {
+		return err.Error()
+	}
+	if c.a.Running() {
+		c.pump()
+	}
+	return ""
 }
 
 func (c *Core) Subscriptions() string { return js(c.a.Store().Subscriptions()) }

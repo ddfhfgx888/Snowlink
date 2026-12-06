@@ -62,6 +62,9 @@ func PutHeader(b []byte, t Type, sid uint32, n int) {
 }
 
 func ParseHeader(b []byte) (Header, error) {
+	if len(b) < HeaderLen {
+		return Header{}, ErrBadFrame
+	}
 	h := Header{Type: Type(b[0]), Stream: binary.BigEndian.Uint32(b[1:5]), Length: binary.BigEndian.Uint16(b[5:7])}
 	if h.Type > maxType {
 		return h, ErrBadFrame
@@ -77,4 +80,46 @@ func ReadHeader(r io.Reader, scratch []byte) (Header, error) {
 		return Header{}, err
 	}
 	return ParseHeader(scratch[:HeaderLen])
+}
+
+// Settings TLV IDs carried in Settings frames: repeated [ID 2B BE][Len 2B BE][Value].
+// Unknown IDs are skipped for forward compatibility; an empty Settings frame is valid.
+const (
+	SettingVersion    uint16 = 1 // 2B BE uint16 protocol capability version
+	SettingMaxStreams uint16 = 2 // 4B BE uint32 advertised max concurrent streams
+	SettingKeepalive  uint16 = 3 // 4B BE uint32 suggested keepalive interval (ms)
+	SettingPadScheme  uint16 = 4 // repeated [min 2B BE][max 2B BE] handshake padding targets
+)
+
+// Setting is one TLV entry inside a Settings frame.
+type Setting struct {
+	ID    uint16
+	Value []byte
+}
+
+// AppendSetting appends one TLV setting to dst.
+func AppendSetting(dst []byte, id uint16, val []byte) []byte {
+	dst = binary.BigEndian.AppendUint16(dst, id)
+	dst = binary.BigEndian.AppendUint16(dst, uint16(len(val)))
+	return append(dst, val...)
+}
+
+// ParseSettings decodes TLV settings from a Settings frame payload.
+func ParseSettings(p []byte) ([]Setting, error) {
+	var out []Setting
+	for len(p) > 0 {
+		if len(p) < 4 {
+			return nil, ErrBadFrame
+		}
+		id := binary.BigEndian.Uint16(p[0:2])
+		n := int(binary.BigEndian.Uint16(p[2:4]))
+		if len(p) < 4+n {
+			return nil, ErrBadFrame
+		}
+		v := make([]byte, n)
+		copy(v, p[4:4+n])
+		out = append(out, Setting{ID: id, Value: v})
+		p = p[4+n:]
+	}
+	return out, nil
 }

@@ -160,7 +160,7 @@ func (st *Stack) readLoop(mtu int) {
 		default:
 			continue
 		}
-		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), buf[:n]...))})
+		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(buf[:n])})
 		st.ep.InjectInbound(proto, pkt)
 		pkt.DecRef()
 	}
@@ -174,8 +174,9 @@ func (st *Stack) writeLoop(ctx context.Context) {
 		if pkt == nil {
 			return
 		}
-		b := pkt.ToView().AsSlice()
-		_, err := st.dev.Write(b)
+		v := pkt.ToView()
+		_, err := st.dev.Write(v.AsSlice())
+		v.Release()
 		pkt.DecRef()
 		if err != nil {
 			if ctx.Err() == nil {

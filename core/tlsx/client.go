@@ -20,6 +20,14 @@ import (
 	"snowlink.local/core/auth"
 )
 
+var browserPresets = []utls.ClientHelloID{
+	utls.HelloChrome_Auto,
+	utls.HelloFirefox_Auto,
+	utls.HelloSafari_Auto,
+	utls.HelloEdge_Auto,
+	utls.HelloIOS_Auto,
+}
+
 func helloID(fp string) utls.ClientHelloID {
 	switch fp {
 	case "firefox":
@@ -31,7 +39,7 @@ func helloID(fp string) utls.ClientHelloID {
 	case "ios":
 		return utls.HelloIOS_Auto
 	case "random":
-		return utls.HelloRandomized
+		return browserPresets[mrand.IntN(len(browserPresets))]
 	default:
 		return utls.HelloChrome_Auto
 	}
@@ -43,11 +51,14 @@ func helloID(fp string) utls.ClientHelloID {
 // renegotiation_info extension stays in the ClientHello, which is all an
 // observer can see of it.
 func newUClient(conn net.Conn, cfg *utls.Config, id utls.ClientHelloID) (*utls.UConn, error) {
+	cfg.Renegotiation = utls.RenegotiateNever
 	spec, err := utls.UTLSIdToSpec(id)
 	if err != nil {
-		// randomized fingerprints have no fixed spec
-		uc := utls.UClient(conn, cfg, id)
-		return uc, nil
+		// randomized fingerprints have no fixed spec; fall back to a vetted browser preset
+		spec, err = utls.UTLSIdToSpec(browserPresets[mrand.IntN(len(browserPresets))])
+		if err != nil {
+			return nil, fmt.Errorf("tlsx: fingerprint: %w", err)
+		}
 	}
 	for _, e := range spec.Extensions {
 		if r, ok := e.(*utls.RenegotiationInfoExtension); ok {
@@ -70,7 +81,7 @@ const maxAuthPad = 900
 // pin == nil: the certificate must be valid for sni under the system roots.
 // pin != nil: the leaf's SPKI SHA-256 must equal pin (self-signed servers).
 func Client(ctx context.Context, conn net.Conn, keys *auth.Keys, sni, fingerprint string, pin []byte) (net.Conn, error) {
-	cfg := &utls.Config{ServerName: sni, MinVersion: utls.VersionTLS12}
+	cfg := &utls.Config{ServerName: sni, MinVersion: utls.VersionTLS13}
 	if pin != nil {
 		cfg.InsecureSkipVerify = true // replaced by the pin check
 		cfg.VerifyPeerCertificate = VerifyPin(pin)

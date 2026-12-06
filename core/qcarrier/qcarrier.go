@@ -41,12 +41,21 @@ const (
 
 var ErrAuth = errors.New("qcarrier: authentication failed")
 
-// Config returns the QUIC transport config. Windows follow spec §4.2 (no 64 KiB mistake).
+// Config returns the QUIC transport config for clients. Windows follow spec §4.2 (no 64 KiB mistake).
 func Config() *quic.Config {
 	c := config()
 	if os.Getenv("SNOW_NODG") != "" {
 		c.EnableDatagrams = false // benchmarks: compare with stream-carried UDP
 	}
+	return c
+}
+
+// ServerConfig returns the server QUIC transport config. It allows incoming
+// unidirectional streams so unauthenticated HTTP/3 probers can open standard
+// HTTP/3 control/QPACK streams and receive real HTTP/3 cover responses.
+func ServerConfig() *quic.Config {
+	c := Config()
+	c.MaxIncomingUniStreams = 100
 	return c
 }
 
@@ -133,16 +142,24 @@ func (c *Control) send(t byte, p []byte) error {
 	b[0] = t
 	binary.BigEndian.PutUint16(b[1:], uint16(len(p)))
 	copy(b[3:], p)
+	_ = c.s.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	defer c.s.SetWriteDeadline(time.Time{})
 	_, err := c.s.Write(b)
 	return err
 }
+
+const maxControlMsg = 4096
 
 func (c *Control) recv() (byte, []byte, error) {
 	var h [3]byte
 	if _, err := io.ReadFull(c.s, h[:]); err != nil {
 		return 0, nil, err
 	}
-	p := make([]byte, binary.BigEndian.Uint16(h[1:]))
+	n := int(binary.BigEndian.Uint16(h[1:]))
+	if n > maxControlMsg {
+		return 0, nil, frame.ErrBadFrame
+	}
+	p := make([]byte, n)
 	if _, err := io.ReadFull(c.s, p); err != nil {
 		return 0, nil, err
 	}
@@ -238,13 +255,18 @@ type User struct {
 	Keys auth.Keys
 }
 
-// ServerAuth waits for the client's auth message.
+// ServerAuth waits for the client's auth message on a newly accepted stream.
 func ServerAuth(ctx context.Context, c *quic.Conn, users []User) (string, *Control, byte, uint64, error) {
-	exp, err := exporter(c)
+	s, err := c.AcceptStream(ctx)
 	if err != nil {
 		return "", nil, 0, 0, err
 	}
-	s, err := c.AcceptStream(ctx)
+	return ServerAuthStream(ctx, c, s, users)
+}
+
+// ServerAuthStream authenticates a client on an already-accepted bidirectional stream.
+func ServerAuthStream(ctx context.Context, c *quic.Conn, s *quic.Stream, users []User) (string, *Control, byte, uint64, error) {
+	exp, err := exporter(c)
 	if err != nil {
 		return "", nil, 0, 0, err
 	}
@@ -256,23 +278,36 @@ func ServerAuth(ctx context.Context, c *quic.Conn, users []User) (string, *Contr
 		return "", nil, 0, 0, ErrAuth
 	}
 	ts := msg[1:9]
-	d := time.Now().Unix() - int64(binary.BigEndian.Uint64(ts))
-	if d < 0 {
-		d = -d
-	}
-	if time.Duration(d)*time.Second > auth.MaxSkew {
+	if !withinSkew(binary.BigEndian.Uint64(ts), time.Now().Unix(), int64(auth.MaxSkew/time.Second)) {
 		return "", nil, 0, 0, ErrAuth
 	}
-	for _, u := range users {
-		if hmac.Equal(msg[9:41], mac(&u.Keys.QUIC, exp, ts)) {
-			if _, err := s.Write(mac(&u.Keys.QUIC, exp, []byte("server proof"))); err != nil {
-				return "", nil, 0, 0, err
-			}
-			s.SetDeadline(time.Time{})
-			return u.Name, &Control{s: s}, msg[41], binary.BigEndian.Uint64(msg[42:]), nil
+	var matched *User
+	for i := range users {
+		if hmac.Equal(msg[9:41], mac(&users[i].Keys.QUIC, exp, ts)) {
+			matched = &users[i]
 		}
 	}
+	if matched != nil {
+		if _, err := s.Write(mac(&matched.Keys.QUIC, exp, []byte("server proof"))); err != nil {
+			return "", nil, 0, 0, err
+		}
+		s.SetDeadline(time.Time{})
+		return matched.Name, &Control{s: s}, msg[41], binary.BigEndian.Uint64(msg[42:]), nil
+	}
 	return "", nil, 0, 0, ErrAuth
+}
+
+// withinSkew checks |ts - now| <= maxSkewSec without int64 multiplication or subtraction overflow.
+func withinSkew(ts uint64, now int64, maxSkewSec int64) bool {
+	if now < 0 || maxSkewSec < 0 {
+		return false
+	}
+	unow := uint64(now)
+	umax := uint64(maxSkewSec)
+	if ts >= unow {
+		return ts-unow <= umax
+	}
+	return unow-ts <= umax
 }
 
 // ---- congestion control installation ----
@@ -325,12 +360,14 @@ type Stream struct {
 	conn   *quic.Conn
 	target string
 
-	once    sync.Once
-	ready   chan struct{}
-	statErr error
-	gotData bool
-	mu      sync.Mutex
-	dg      *dgAssoc // UDP association carried in datagrams (nil = stream only)
+	statMu     sync.Mutex // serializes initial status-byte read (retryable on deadline timeout)
+	statusDone bool
+	ready      chan struct{}
+	statErr    error
+	gotData    bool
+	readDL     time.Time
+	mu         sync.Mutex
+	dg         *dgAssoc // UDP association carried in datagrams (nil = stream only)
 }
 
 // Open starts a proxy stream: header [kind][addr][hedge id 8], then data.
@@ -365,26 +402,44 @@ func convErr(err error) error {
 	return err
 }
 
+func isTimeoutErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
 func (st *Stream) readStatus() error {
-	st.once.Do(func() {
-		var b [1]byte
-		_, err := io.ReadFull(st.s, b[:])
-		if err == nil && b[0] != 0 {
-			err = &mux.ResetError{Code: b[0]}
+	st.statMu.Lock()
+	defer st.statMu.Unlock()
+	if st.statusDone {
+		return st.statErr
+	}
+	var b [1]byte
+	_, err := io.ReadFull(st.s, b[:])
+	if err != nil && isTimeoutErr(err) {
+		// Transient read deadline: do not permanently brick the stream.
+		return err
+	}
+	if err == nil && b[0] != 0 {
+		err = &mux.ResetError{Code: b[0]}
+	}
+	st.statErr = convErr(err)
+	st.statusDone = true
+	if st.dg != nil {
+		if st.statErr == nil {
+			// the server has registered the association: datagrams are safe now
+			st.dg.sendOK.Store(true)
+			st.dg.startStreamReader(st.s)
+		} else {
+			st.dg.fail(st.statErr)
 		}
-		st.statErr = convErr(err)
-		if st.dg != nil {
-			if st.statErr == nil {
-				// the server has registered the association: datagrams are safe now
-				st.dg.sendOK.Store(true)
-				st.dg.startStreamReader(st.s)
-			} else {
-				st.dg.fail(st.statErr)
-			}
-		}
-		close(st.ready)
-	})
-	<-st.ready
+	}
+	close(st.ready)
 	return st.statErr
 }
 
@@ -394,6 +449,11 @@ func (st *Stream) Read(p []byte) (int, error) {
 	}
 	if st.dg != nil {
 		n, err := st.dg.read(p)
+		if n > 0 {
+			st.mu.Lock()
+			st.gotData = true
+			st.mu.Unlock()
+		}
 		return n, convErr(err)
 	}
 	n, err := st.s.Read(p)
@@ -418,7 +478,16 @@ func (st *Stream) Write(p []byte) (int, error) {
 func (st *Stream) WaitSynAck(deadline time.Time) error {
 	if !deadline.IsZero() {
 		st.s.SetReadDeadline(deadline)
-		defer st.s.SetReadDeadline(time.Time{})
+		defer func() {
+			st.mu.Lock()
+			dl := st.readDL
+			st.mu.Unlock()
+			if st.dg == nil {
+				st.s.SetReadDeadline(dl)
+			} else {
+				st.s.SetReadDeadline(time.Time{})
+			}
+		}()
 	}
 	return st.readStatus()
 }
@@ -455,6 +524,9 @@ func (st *Stream) SetDeadline(t time.Time) error {
 	return st.s.SetWriteDeadline(t)
 }
 func (st *Stream) SetReadDeadline(t time.Time) error {
+	st.mu.Lock()
+	st.readDL = t
+	st.mu.Unlock()
 	if st.dg != nil {
 		// the stream itself is read by the record reader, which must not time out
 		st.dg.setReadDeadline(t)
@@ -500,13 +572,16 @@ func acceptStream(ctx context.Context, c *quic.Conn) (*ServerStream, error) {
 	if err != nil {
 		return nil, err
 	}
+	cancelBad := func(e error) (*ServerStream, error) {
+		s.CancelRead(frame.CodeInternal)
+		s.CancelWrite(frame.CodeInternal)
+		return &ServerStream{s: s}, e
+	}
 	s.SetReadDeadline(time.Now().Add(10 * time.Second))
 	defer s.SetReadDeadline(time.Time{})
 	var h [2]byte
 	if _, err := io.ReadFull(s, h[:]); err != nil {
-		s.CancelRead(frame.CodeInternal)
-		s.CancelWrite(frame.CodeInternal)
-		return &ServerStream{s: s}, err
+		return cancelBad(err)
 	}
 	var rest int
 	switch h[1] {
@@ -517,23 +592,29 @@ func acceptStream(ctx context.Context, c *quic.Conn) (*ServerStream, error) {
 	case 3:
 		var l [1]byte
 		if _, err := io.ReadFull(s, l[:]); err != nil {
-			return &ServerStream{s: s}, err
+			return cancelBad(err)
 		}
 		b := make([]byte, int(l[0])+2+8)
 		if _, err := io.ReadFull(s, b); err != nil {
-			return &ServerStream{s: s}, err
+			return cancelBad(err)
 		}
 		a, _, err := frame.ParseAddr(append([]byte{3, l[0]}, b[:len(b)-8]...))
-		return &ServerStream{s: s, kind: h[0], target: a, hedge: binary.BigEndian.Uint64(b[len(b)-8:])}, err
+		if err != nil {
+			return cancelBad(err)
+		}
+		return &ServerStream{s: s, kind: h[0], target: a, hedge: binary.BigEndian.Uint64(b[len(b)-8:])}, nil
 	default:
-		return &ServerStream{s: s}, frame.ErrBadAddr
+		return cancelBad(frame.ErrBadAddr)
 	}
 	b := make([]byte, rest+8)
 	if _, err := io.ReadFull(s, b); err != nil {
-		return &ServerStream{s: s}, err
+		return cancelBad(err)
 	}
 	a, _, err := frame.ParseAddr(append([]byte{h[1]}, b[:rest]...))
-	return &ServerStream{s: s, kind: h[0], target: a, hedge: binary.BigEndian.Uint64(b[rest:])}, err
+	if err != nil {
+		return cancelBad(err)
+	}
+	return &ServerStream{s: s, kind: h[0], target: a, hedge: binary.BigEndian.Uint64(b[rest:])}, nil
 }
 
 func (s *ServerStream) Kind() byte     { return s.kind }

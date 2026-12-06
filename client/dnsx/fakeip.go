@@ -26,11 +26,14 @@ func NewPool(p netip.Prefix) *Pool {
 	if hostBits > 20 {
 		hostBits = 20 // cap at ~1M entries
 	}
-	size := uint64(1) << uint(hostBits)
-	if size < 8 {
-		size = 8
+	total := uint64(1) << uint(hostBits)
+	usable := uint64(1)
+	if total > 4 {
+		usable = total - 4
+	} else if total > 2 {
+		usable = total - 2
 	}
-	return &Pool{base: p.Addr(), size: size - 4, v6: p.Addr().Is6(),
+	return &Pool{base: p.Addr(), size: usable, v6: p.Addr().Is6(),
 		byHost: map[string]uint64{}, byIdx: map[uint64]string{}}
 }
 

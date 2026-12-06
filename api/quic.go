@@ -59,6 +59,7 @@ type udpCtl struct {
 	mu sync.Mutex
 
 	state        udpState
+	gen          uint64
 	conn         *quic.Conn
 	ctrl         *qcarrier.Control
 	meter        *cc.Meter
@@ -130,6 +131,7 @@ func (u *udpCtl) closeConnLocked(reason string) {
 
 func (u *udpCtl) close() {
 	u.mu.Lock()
+	u.gen++
 	u.closeConnLocked("blocked")
 	u.mu.Unlock()
 }
@@ -137,6 +139,7 @@ func (u *udpCtl) close() {
 func (u *udpCtl) reset() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	u.gen++
 	u.closeConnLocked("blocked")
 	if u.state != udpOff {
 		u.state = udpTCPOnly
@@ -157,6 +160,7 @@ func (p *path) udpModeChanged(m UDPMode) {
 	}
 	switch m {
 	case UDPOff:
+		u.gen++
 		u.closeConnLocked("off")
 		u.setState(udpOff)
 	default:
@@ -170,14 +174,18 @@ func (p *path) udpModeChanged(m UDPMode) {
 func (p *path) congestionChanged() {
 	u := p.udp
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.applyCCLocked()
+	ctrl, mode, bps := u.prepareCCLocked()
+	u.mu.Unlock()
+	if ctrl != nil {
+		ctrl.SetCC(mode, bps)
+	}
 }
 
-// applyCCLocked tells the server what to use for downloads and sets our upload sender.
-func (u *udpCtl) applyCCLocked() {
-	if u.conn == nil {
-		return
+// prepareCCLocked updates our local upload sender under u.mu and returns the
+// remote SetCC command to transmit after u.mu is released.
+func (u *udpCtl) prepareCCLocked() (*qcarrier.Control, byte, uint64) {
+	if u.conn == nil || u.ctrl == nil {
+		return nil, 0, 0
 	}
 	mode, up, down := u.p.c.congestionSettings()
 	// Hysteria 2's rule: a direction with a configured bandwidth uses Brutal
@@ -185,16 +193,15 @@ func (u *udpCtl) applyCCLocked() {
 	// is dropped while the link looks policed or loses more than 20 %.
 	_ = mode
 	aggressive := !u.policed && u.loss <= 0.20
-	if aggressive && down > 0 {
-		u.ctrl.SetCC(qcarrier.ModeAggressive, uint64(down)*125000)
-	} else {
-		u.ctrl.SetCC(qcarrier.ModeStable, 0)
-	}
 	if aggressive && up > 0 {
 		qcarrier.UseBrutal(u.conn, u.meter, uint64(up)*125000)
 	} else {
 		qcarrier.UseBBR(u.conn, u.meter)
 	}
+	if aggressive && down > 0 {
+		return u.ctrl, qcarrier.ModeAggressive, uint64(down) * 125000
+	}
+	return u.ctrl, qcarrier.ModeStable, 0
 }
 
 func (p *path) aggressiveCapped() bool {
@@ -328,6 +335,9 @@ func (u *udpCtl) dial(ctx context.Context) (*quic.Conn, *qcarrier.Control, *cc.M
 	if err != nil || len(addrs) == 0 {
 		return nil, nil, nil, errors.Join(errors.New("resolve"), err)
 	}
+	if len(addrs) > 4 {
+		addrs = addrs[:4]
+	}
 	lc := net.ListenConfig{}
 	if c.cfg.Protect != nil {
 		protect := c.cfg.Protect
@@ -340,13 +350,11 @@ func (u *udpCtl) dial(ctx context.Context) (*quic.Conn, *qcarrier.Control, *cc.M
 			return nil
 		}
 	}
-	network := "udp4"
-	if addrs[0].Is6() {
-		network = "udp6"
-	}
-	pc, err := lc.ListenPacket(ctx, network, ":0")
-	if err != nil {
-		return nil, nil, nil, err
+	listenPacket := func(lctx context.Context, network, address string) (net.PacketConn, error) {
+		if c.cfg.ListenPacket != nil {
+			return c.cfg.ListenPacket(lctx, network, address)
+		}
+		return lc.ListenPacket(lctx, network, address)
 	}
 	bufs := func(pc net.PacketConn) {
 		if uc, ok := pc.(*net.UDPConn); ok {
@@ -354,41 +362,85 @@ func (u *udpCtl) dial(ctx context.Context) (*quic.Conn, *qcarrier.Control, *cc.M
 			uc.SetWriteBuffer(8 << 20)
 		}
 	}
-	bufs(pc)
 	ports := c.cfg.UDPPorts
-	port := ports[rand.IntN(len(ports))]
-	raddr := &net.UDPAddr{IP: addrs[0].AsSlice(), Port: port}
-	var conn net.PacketConn = pc
-	if c.cfg.UDPHopInterval > 0 && len(ports) > 1 {
-		newSock := func() (net.PacketConn, error) {
-			s, err := lc.ListenPacket(context.Background(), network, ":0")
-			if err == nil {
-				bufs(s)
-			}
-			return s, err
+	var lastErr error
+	for idx, addr := range addrs {
+		if ctx.Err() != nil {
+			break
 		}
-		conn = newHopConn(pc, newSock, addrs[0].AsSlice(), ports, raddr, c.cfg.UDPHopInterval)
+		attemptCtx := ctx
+		var cancel context.CancelFunc
+		if len(addrs) > 1 && idx < len(addrs)-1 {
+			perAddr := 3 * time.Second
+			if dl, ok := ctx.Deadline(); ok {
+				if half := time.Until(dl) / 2; half > 0 && half < perAddr {
+					perAddr = half
+				}
+			}
+			attemptCtx, cancel = context.WithTimeout(ctx, perAddr)
+		}
+		network := "udp4"
+		if addr.Is6() {
+			network = "udp6"
+		}
+		pc, err := listenPacket(attemptCtx, network, ":0")
+		if err != nil {
+			if cancel != nil {
+				cancel()
+			}
+			lastErr = err
+			continue
+		}
+		bufs(pc)
+		port := ports[rand.IntN(len(ports))]
+		raddr := &net.UDPAddr{IP: addr.AsSlice(), Port: port}
+		var conn net.PacketConn = pc
+		if c.cfg.UDPHopInterval > 0 && len(ports) > 1 {
+			netw := network
+			newSock := func() (net.PacketConn, error) {
+				s, err := listenPacket(context.Background(), netw, ":0")
+				if err == nil {
+					bufs(s)
+				}
+				return s, err
+			}
+			conn = newHopConn(pc, newSock, addr.AsSlice(), ports, raddr, c.cfg.UDPHopInterval)
+		}
+		tr := &quic.Transport{Conn: conn}
+		qc, err := tr.Dial(attemptCtx, raddr, qcarrier.ClientTLS(c.cfg.QUICSNI, c.quicVerify()), qcarrier.Config())
+		if err != nil {
+			tr.Close()
+			conn.Close()
+			if cancel != nil {
+				cancel()
+			}
+			lastErr = err
+			continue
+		}
+		m := qcarrier.InstallMeter(qc)
+		ctrl, err := qcarrier.ClientAuth(attemptCtx, qc, &c.keys, qcarrier.ModeStable, 0)
+		if cancel != nil {
+			cancel()
+		}
+		if err != nil {
+			qc.CloseWithError(0, "")
+			tr.Close()
+			conn.Close()
+			lastErr = err
+			continue
+		}
+		go func() {
+			<-qc.Context().Done()
+			tr.Close()
+			conn.Close()
+		}()
+		go ctrl.Loop(nil, func(s qcarrier.Stats) { u.onStats(qc, s) })
+		return qc, ctrl, m, nil
 	}
-	tr := &quic.Transport{Conn: conn}
-	qc, err := tr.Dial(ctx, raddr, qcarrier.ClientTLS(c.cfg.QUICSNI, c.quicVerify()), qcarrier.Config())
-	if err != nil {
-		tr.Close()
-		conn.Close()
-		return nil, nil, nil, err
+	if lastErr == nil {
+		lastErr = ctx.Err()
 	}
-	m := qcarrier.InstallMeter(qc)
-	ctrl, err := qcarrier.ClientAuth(ctx, qc, &c.keys, qcarrier.ModeStable, 0)
-	if err != nil {
-		qc.CloseWithError(0, "")
-		return nil, nil, nil, err
-	}
-	go func() {
-		<-qc.Context().Done()
-		tr.Close()
-		conn.Close()
-	}()
-	go ctrl.Loop(nil, func(s qcarrier.Stats) { u.onStats(qc, s) })
-	return qc, ctrl, m, nil
+	return nil, nil, nil, lastErr
 }
 
 func (u *udpCtl) onStats(conn *quic.Conn, s qcarrier.Stats) {
@@ -414,13 +466,21 @@ func (u *udpCtl) onStats(conn *quic.Conn, s qcarrier.Stats) {
 
 // ---- probe (spec §9.2 UDP_PROBING) ----
 
-func (u *udpCtl) probe(tcpRTT time.Duration) {
+func (u *udpCtl) staleLocked(gen uint64) bool {
+	return u.gen != gen || u.state != udpProbing || u.p.c.isClosed()
+}
+
+func (u *udpCtl) probe(tcpRTT time.Duration, gen uint64) {
 	c := u.p.c
 	force := c.currentUDPMode() == UDPForce
 	ctx, cancel := context.WithTimeout(c.ctx, 8*time.Second)
 	defer cancel()
 	fail := func(why string) {
 		u.mu.Lock()
+		if u.staleLocked(gen) {
+			u.mu.Unlock()
+			return
+		}
 		u.hs = appendBool(u.hs, false)
 		u.setState(udpTCPOnly)
 		u.scheduleLocked(false)
@@ -452,6 +512,11 @@ func (u *udpCtl) probe(tcpRTT time.Duration) {
 		conn, ctrl, meter = qc, ct, m
 	}
 	u.mu.Lock()
+	if u.staleLocked(gen) {
+		u.mu.Unlock()
+		conn.CloseWithError(0, "")
+		return
+	}
 	u.hs = appendBool(u.hs, true)
 	u.det.Reset()
 	u.mu.Unlock()
@@ -489,14 +554,22 @@ func (u *udpCtl) probe(tcpRTT time.Duration) {
 				// speed test, which says nothing about low-rate traffic): keep it
 				// for UDP associations only.
 				u.mu.Lock()
+				if u.staleLocked(gen) {
+					u.mu.Unlock()
+					conn.CloseWithError(0, "")
+					return
+				}
 				u.conn, u.ctrl, u.meter = conn, ctrl, meter
 				u.policed = policed
 				u.lastStats, u.ackAt = time.Now(), time.Now()
 				u.lastAcked, u.lastSent = meter.Take2()
 				u.setState(udpLimited)
 				u.scheduleLocked(false)
-				u.applyCCLocked()
+				ccCtrl, ccMode, ccBps := u.prepareCCLocked()
 				u.mu.Unlock()
+				if ccCtrl != nil {
+					ccCtrl.SetCC(ccMode, ccBps)
+				}
 				c.logf(LogInfo, "udp %s limited: kept for UDP associations, TCP flows stay on TCP", u.p.host)
 				return
 			}
@@ -506,6 +579,11 @@ func (u *udpCtl) probe(tcpRTT time.Duration) {
 		}
 	}
 	u.mu.Lock()
+	if u.staleLocked(gen) {
+		u.mu.Unlock()
+		conn.CloseWithError(0, "")
+		return
+	}
 	u.conn, u.ctrl, u.meter = conn, ctrl, meter
 	u.activeSince = time.Now()
 	u.stableSince = time.Now()
@@ -515,8 +593,11 @@ func (u *udpCtl) probe(tcpRTT time.Duration) {
 	u.h = 75
 	u.ackStall = false
 	u.setState(udpActive)
-	u.applyCCLocked()
+	ccCtrl, ccMode, ccBps := u.prepareCCLocked()
 	u.mu.Unlock()
+	if ccCtrl != nil {
+		ccCtrl.SetCC(ccMode, ccBps)
+	}
 }
 
 func appendBool(a []bool, v bool) []bool {
@@ -530,6 +611,14 @@ func appendBool(a []bool, v bool) []bool {
 // ---- periodic evaluation ----
 
 func (u *udpCtl) tick(active bool, tcpRTT time.Duration) {
+	var ccCtrl *qcarrier.Control
+	var ccMode byte
+	var ccBps uint64
+	defer func() {
+		if ccCtrl != nil {
+			ccCtrl.SetCC(ccMode, ccBps)
+		}
+	}()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.state == udpOff {
@@ -537,7 +626,8 @@ func (u *udpCtl) tick(active bool, tcpRTT time.Duration) {
 	}
 	now := time.Now()
 	if !active {
-		if u.conn != nil {
+		if u.conn != nil || u.state == udpProbing {
+			u.gen++
 			u.closeConnLocked("inactive path")
 			u.setState(udpTCPOnly)
 			u.nextProbe = now.Add(5 * time.Second)
@@ -551,7 +641,8 @@ func (u *udpCtl) tick(active bool, tcpRTT time.Duration) {
 	case udpTCPOnly:
 		if now.After(u.nextProbe) {
 			u.setState(udpProbing)
-			go u.probe(tcpRTT)
+			gen := u.gen
+			go u.probe(tcpRTT, gen)
 		}
 	case udpActive, udpSuspect, udpLimited:
 		if u.conn == nil {
@@ -562,7 +653,8 @@ func (u *udpCtl) tick(active bool, tcpRTT time.Duration) {
 			// has the limit been lifted? measure again (only while nothing uses the connection)
 			u.closeConnLocked("re-probe")
 			u.setState(udpProbing)
-			go u.probe(tcpRTT)
+			gen := u.gen
+			go u.probe(tcpRTT, gen)
 			return
 		}
 		select {
@@ -621,7 +713,7 @@ func (u *udpCtl) tick(active bool, tcpRTT time.Duration) {
 		if policed && !u.policed {
 			u.policed, u.plateau = true, plateau
 			u.p.c.logf(LogWarn, "udp %s policing detected at %.1f Mbit/s", u.p.host, plateau*8/1e6)
-			u.applyCCLocked()
+			ccCtrl, ccMode, ccBps = u.prepareCCLocked()
 		}
 		soft := u.h < 45 || (u.policed && u.tcpRef > 0 && u.plateau < u.tcpRef)
 		if u.state == udpActive {
@@ -681,9 +773,11 @@ func (u *udpCtl) updateHealthLocked(now time.Time) {
 	k := 0
 	for _, t := range u.stalls {
 		if now.Sub(t) < 5*time.Minute {
+			u.stalls[k] = t
 			k++
 		}
 	}
+	u.stalls = u.stalls[:k]
 	h := 40*g + 25*(1-math.Min(u.loss/0.20, 1)) + 15*(1-math.Min(r-1, 1)) + 10*ok + 10*(1-math.Min(float64(k)/3, 1))
 	if u.policed {
 		h = math.Min(h, 30)

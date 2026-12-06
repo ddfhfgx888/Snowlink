@@ -269,15 +269,43 @@ func ParseLinks(text string) (links []string, skipped int) {
 func (s *Store) ImportText(text string) (ImportResult, error) {
 	links, skipped := ParseLinks(text)
 	res := ImportResult{Skipped: skipped}
+	if len(links) == 0 {
+		return res, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing := make(map[string]struct{}, len(s.d.Profiles))
+	for _, p := range s.d.Profiles {
+		existing[p.URI] = struct{}{}
+	}
+	changed := false
 	for _, l := range links {
-		before := len(s.List(false))
-		if _, err := s.Add(l, ""); err != nil {
+		cfg, err := api.ParseURI(strings.TrimSpace(l))
+		if err != nil {
 			res.Skipped++
 			res.Errors = append(res.Errors, sanitizeErr(err))
 			continue
 		}
-		if len(s.List(false)) > before {
-			res.Added++
+		uri := api.FormatURI(cfg)
+		if _, ok := existing[uri]; ok {
+			continue
+		}
+		existing[uri] = struct{}{}
+		name := cfg.Name
+		if name == "" {
+			name = cfg.Server
+		}
+		p := Profile{ID: newID("p"), Name: name, URI: uri, Source: "manual", Added: time.Now().UTC()}
+		s.d.Profiles = append(s.d.Profiles, p)
+		if s.d.Active == "" {
+			s.d.Active = p.ID
+		}
+		res.Added++
+		changed = true
+	}
+	if changed {
+		if err := s.save(); err != nil {
+			return res, err
 		}
 	}
 	return res, nil
@@ -407,10 +435,15 @@ func (s *Store) UpdateSubscription(ctx context.Context, id string, fetch Fetcher
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	sub = nil
 	for i := range s.d.Subscriptions {
 		if s.d.Subscriptions[i].ID == id {
 			sub = &s.d.Subscriptions[i]
+			break
 		}
+	}
+	if sub == nil {
+		return UpdateResult{}, os.ErrNotExist
 	}
 	if err != nil {
 		sub.LastError = sanitizeErr(err)
@@ -501,6 +534,7 @@ func (s *Store) UpdateSubscription(ctx context.Context, id string, fetch Fetcher
 func HTTPFetcher(proxyURL string) Fetcher {
 	return func(ctx context.Context, rawURL, via string) ([]byte, error) {
 		tr := &http.Transport{Proxy: nil, TLSHandshakeTimeout: 10 * time.Second}
+		defer tr.CloseIdleConnections()
 		if via == "proxy" {
 			if proxyURL == "" {
 				return nil, errors.New("local proxy is not running")
@@ -511,10 +545,22 @@ func HTTPFetcher(proxyURL string) Fetcher {
 			}
 			tr.Proxy = http.ProxyURL(pu)
 		}
-		cl := &http.Client{Transport: tr, Timeout: 30 * time.Second}
+		cl := &http.Client{
+			Transport: tr,
+			Timeout:   30 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 10 {
+					return errors.New("stopped after 10 redirects")
+				}
+				if len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+					return errors.New("refusing HTTPS to HTTP redirect")
+				}
+				return nil
+			},
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 		if err != nil {
-			return nil, err
+			return nil, sanitizeURLErr(err, rawURL)
 		}
 		req.Header.Set("User-Agent", "snowlink-client")
 		resp, err := cl.Do(req)
@@ -529,7 +575,13 @@ func HTTPFetcher(proxyURL string) Fetcher {
 	}
 }
 
-// subscription URLs often carry a token in the query string; keep it out of errors and logs.
+// subscription URLs often carry a token in the query string or path (and may redirect
+// to another tokenized URL); strip all URLs before exposing errors to logs or UI.
 func sanitizeURLErr(err error, rawURL string) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		cleaned := &url.Error{Op: ue.Op, URL: "<subscription url>", Err: ue.Err}
+		return errors.New(strings.ReplaceAll(cleaned.Error(), rawURL, "<subscription url>"))
+	}
 	return errors.New(strings.ReplaceAll(err.Error(), rawURL, "<subscription url>"))
 }

@@ -5,6 +5,7 @@ package tun
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os/exec"
 	"strings"
@@ -15,37 +16,53 @@ import (
 	"golang.zx2c4.com/wintun"
 )
 
-// UNTESTED on real Windows: cross-compiled only. Needs wintun.dll next to the executable and
-// administrator rights.
+// Needs wintun.dll next to the executable and administrator rights.
 
 type winDev struct {
 	ad      *wintun.Adapter
 	sess    wintun.Session
 	once    sync.Once
-	closing chan struct{}
+	mu      sync.RWMutex
+	closed  bool
+	closeEv windows.Handle
 }
 
 func (d *winDev) Read(p []byte) (int, error) {
 	for {
+		d.mu.RLock()
+		if d.closed {
+			d.mu.RUnlock()
+			return 0, net.ErrClosed
+		}
 		pkt, err := d.sess.ReceivePacket()
 		if err == nil {
 			n := copy(p, pkt)
 			d.sess.ReleaseReceivePacket(pkt)
+			d.mu.RUnlock()
 			return n, nil
 		}
 		if !errors.Is(err, windows.ERROR_NO_MORE_ITEMS) {
+			d.mu.RUnlock()
 			return 0, err
 		}
-		select {
-		case <-d.closing:
-			return 0, errors.New("closed")
-		default:
+		ev := d.sess.ReadWaitEvent()
+		r, werr := windows.WaitForMultipleObjects([]windows.Handle{d.closeEv, ev}, false, 500)
+		d.mu.RUnlock()
+		if werr != nil {
+			return 0, werr
 		}
-		windows.WaitForSingleObject(d.sess.ReadWaitEvent(), 500)
+		if r == windows.WAIT_OBJECT_0 {
+			return 0, net.ErrClosed
+		}
 	}
 }
 
 func (d *winDev) Write(p []byte) (int, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.closed {
+		return 0, net.ErrClosed
+	}
 	b, err := d.sess.AllocateSendPacket(len(p))
 	if err != nil {
 		return 0, err
@@ -57,9 +74,13 @@ func (d *winDev) Write(p []byte) (int, error) {
 
 func (d *winDev) Close() error {
 	d.once.Do(func() {
-		close(d.closing)
+		_ = windows.SetEvent(d.closeEv)
+		d.mu.Lock()
+		d.closed = true
 		d.sess.End()
 		d.ad.Close()
+		_ = windows.CloseHandle(d.closeEv)
+		d.mu.Unlock()
 	})
 	return nil
 }
@@ -94,7 +115,13 @@ func OpenDevice(c DeviceConfig) (*Opened, error) {
 		ad.Close()
 		return nil, err
 	}
-	dev := &winDev{ad: ad, sess: sess, closing: make(chan struct{})}
+	closeEv, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		sess.End()
+		ad.Close()
+		return nil, err
+	}
+	dev := &winDev{ad: ad, sess: sess, closeEv: closeEv}
 	var undo []func()
 	cleanup := func() error {
 		for i := len(undo) - 1; i >= 0; i-- {

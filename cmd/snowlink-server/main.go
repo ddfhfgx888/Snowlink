@@ -9,6 +9,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
@@ -16,10 +17,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
-	"snowlink.local/core/tlsx"
 	"syscall"
+	"time"
 
 	snowlink "snowlink.local/api"
+	"snowlink.local/core/tlsx"
 	"snowlink.local/server"
 )
 
@@ -158,8 +160,12 @@ func main() {
 		}
 		sig := make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+		stopReload := watchReload(*cfgPath, s)
+		defer stopReload()
 		<-sig
-		s.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.Shutdown(ctx)
+		cancel()
 	default:
 		usage()
 	}

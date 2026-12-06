@@ -32,8 +32,9 @@ var (
 	// ErrRejected: the first bytes from the peer were not a frame. On a client
 	// this means the server did not accept the key and answered as a web site.
 	ErrRejected     = errors.New("mux: peer does not speak the protocol (authentication rejected)")
-	ErrTooMany      = errors.New("mux: too many streams")
-	ErrFlowViolated = errors.New("mux: peer exceeded flow-control window")
+	ErrTooMany         = errors.New("mux: too many streams")
+	ErrFlowViolated    = errors.New("mux: peer exceeded flow-control window")
+	ErrControlOverflow = errors.New("mux: control write queue overflow")
 )
 
 // Budget bounds the total auto-tuned window growth across all sessions of a process.
@@ -90,9 +91,11 @@ type Config struct {
 	KeepaliveMax         time.Duration // 15 s
 	StallTimeout         time.Duration // 3 s: session dead if nothing received this long after sending
 	StreamQueue          int           // max bytes queued per stream in user space, default 128 KiB
+	MaxControlQueue      int           // max bytes queued in high-priority control queue, default 4 MiB
 	IdleTimeout          time.Duration // close when nothing was received for this long; 0 = never
 	NoKeepalive          bool          // never send periodic pings (the peer does)
-	Hello                bool          // send an empty Settings frame at once (server: confirms authentication)
+	Hello                bool          // send a Settings frame at once (server: confirms authentication)
+	PadTargets           [][2]int      // optional custom handshake padding targets (overrides default)
 	// FirstStreamWindow / FirstSessionWindow: receive windows granted up front
 	// (as an immediate window update, so the wire constants stay the same).
 	// A new stream otherwise needs one round trip per doubling, which at
@@ -135,11 +138,15 @@ func (c *Config) defaults() {
 	if c.StreamQueue == 0 {
 		c.StreamQueue = 128 << 10
 	}
+	if c.MaxControlQueue == 0 {
+		c.MaxControlQueue = 4 << 20
+	}
 }
 
 type wframe struct {
 	buf  *[]byte // pooled, or nil when small is used
 	sm   []byte
+	off  int
 	n    int
 	s    *Stream // non-nil for stream-ordered frames that count against queue
 	data int     // data bytes (for queue accounting)
@@ -148,7 +155,7 @@ type wframe struct {
 
 func (f *wframe) bytes() []byte {
 	if f.buf != nil {
-		return (*f.buf)[:f.n]
+		return (*f.buf)[f.off : f.off+f.n]
 	}
 	return f.sm
 }
@@ -173,10 +180,15 @@ type Session struct {
 	rconsumed uint32
 	repoch    time.Time
 
-	wmu     sync.Mutex
-	hi, lo  []wframe
-	wake    chan struct{}
-	flushes int
+	wmu        sync.Mutex
+	hi, lo     []wframe
+	hiBytes    int
+	padTargets [][2]int
+	wake       chan struct{}
+	flushes    int
+
+	peerVersion    atomic.Uint32
+	peerMaxStreams atomic.Uint32
 
 	accept    chan *Stream
 	closed    chan struct{}
@@ -210,6 +222,11 @@ func NewSession(conn net.Conn, cfg Config) *Session {
 		closed:    make(chan struct{}),
 		confirmed: make(chan struct{}),
 	}
+	if len(cfg.PadTargets) > 0 {
+		s.padTargets = append([][2]int(nil), cfg.PadTargets...)
+	} else {
+		s.padTargets = padTargets[:]
+	}
 	if cfg.Client {
 		s.nextID = 1
 	} else {
@@ -224,7 +241,7 @@ func NewSession(conn net.Conn, cfg Config) *Session {
 		defer s.windowUpdate(0, inc)
 	}
 	if cfg.Hello {
-		defer s.control(frame.Settings, 0, nil)
+		defer s.sendSettings()
 	}
 	go s.readLoop()
 	go s.writeLoop()
@@ -319,6 +336,7 @@ func (s *Session) closeWith(err error) {
 			}
 		}
 		s.hi, s.lo = nil, nil
+		s.hiBytes = 0
 		s.wmu.Unlock()
 	})
 }
@@ -409,7 +427,18 @@ func (s *Session) enqueue(f wframe, hi bool) error {
 	default:
 	}
 	if hi {
+		if f.s == nil && s.hiBytes+f.n > s.cfg.MaxControlQueue {
+			s.wmu.Unlock()
+			if f.buf != nil {
+				pool.Put(f.buf)
+			}
+			go s.closeWith(ErrControlOverflow)
+			return ErrControlOverflow
+		}
 		s.hi = append(s.hi, f)
+		if f.s == nil {
+			s.hiBytes += f.n
+		}
 	} else {
 		s.lo = append(s.lo, f)
 	}
@@ -440,6 +469,28 @@ func (s *Session) ping() {
 	s.control(frame.Ping, 0, p[:])
 }
 
+func (s *Session) sendSettings() {
+	var p []byte
+	p = frame.AppendSetting(p, frame.SettingVersion, []byte{0, 1})
+	var ms [4]byte
+	binary.BigEndian.PutUint32(ms[:], uint32(s.cfg.MaxStreams))
+	p = frame.AppendSetting(p, frame.SettingMaxStreams, ms[:])
+	if len(s.cfg.PadTargets) > 0 {
+		var pt []byte
+		for _, r := range s.cfg.PadTargets {
+			if r[0] < 0 || r[1] < r[0] || r[1] > 1400 {
+				continue
+			}
+			pt = binary.BigEndian.AppendUint16(pt, uint16(r[0]))
+			pt = binary.BigEndian.AppendUint16(pt, uint16(r[1]))
+		}
+		if len(pt) > 0 {
+			p = frame.AppendSetting(p, frame.SettingPadScheme, pt)
+		}
+	}
+	s.control(frame.Settings, 0, p)
+}
+
 // handshake-phase padding targets (bytes per write), loosely following AnyTLS' default scheme.
 var padTargets = [8][2]int{{100, 400}, {400, 500}, {500, 1000}, {500, 1000}, {500, 1000}, {300, 1200}, {300, 1200}, {300, 1200}}
 
@@ -458,10 +509,13 @@ func (s *Session) writeLoop() {
 			batch = batch[:0]
 			size := 0
 			s.wmu.Lock()
-			take := func(q *[]wframe) {
+			take := func(q *[]wframe, isHi bool) {
 				i := 0
 				for ; i < len(*q) && (size == 0 || size+(*q)[i].n <= maxBatch); i++ {
 					size += (*q)[i].n
+					if isHi && (*q)[i].s == nil {
+						s.hiBytes -= (*q)[i].n
+					}
 					batch = append(batch, (*q)[i])
 				}
 				rest := copy(*q, (*q)[i:])
@@ -470,17 +524,18 @@ func (s *Session) writeLoop() {
 				}
 				*q = (*q)[:rest]
 			}
-			take(&s.hi)
+			take(&s.hi, true)
 			if size < maxBatch {
-				take(&s.lo)
+				take(&s.lo, false)
 			}
+			pts := s.padTargets
 			s.wmu.Unlock()
 			if len(batch) == 0 {
 				break
 			}
 			padTarget := 0
-			if s.cfg.Padding && s.flushes < len(padTargets) {
-				r := padTargets[s.flushes]
+			if s.cfg.Padding && s.flushes < len(pts) {
+				r := pts[s.flushes]
 				padTarget = r[0] + rand.IntN(r[1]-r[0]+1)
 			}
 			s.flushes++
@@ -588,6 +643,10 @@ func (s *Session) readLoop() {
 				return
 			}
 		default:
+			if !validControlLen(h.Type, h.Length) {
+				s.closeWith(frame.ErrBadFrame)
+				return
+			}
 			var p []byte
 			if int(h.Length) <= len(small) {
 				p = small[:h.Length]
@@ -613,10 +672,27 @@ func errOr(err error) error {
 	return err
 }
 
+func validControlLen(t frame.Type, n uint16) bool {
+	switch t {
+	case frame.FIN, frame.SYNACK:
+		return n == 0
+	case frame.Window:
+		return n == 4
+	case frame.Ping, frame.Pong:
+		return n <= 64
+	case frame.SYN, frame.RST:
+		return n <= 512
+	case frame.Pad, frame.Settings:
+		return n <= 4096
+	default:
+		return false
+	}
+}
+
 func (s *Session) handleControl(h frame.Header, p []byte) error {
 	switch h.Type {
 	case frame.SYN:
-		if len(p) < 2 {
+		if h.Stream == 0 || len(p) < 2 {
 			return frame.ErrBadFrame
 		}
 		addr, an, err := frame.ParseAddr(p[1:])
@@ -703,7 +779,45 @@ func (s *Session) handleControl(h frame.Header, p []byte) error {
 			sent := int64(binary.BigEndian.Uint64(p))
 			s.rttSample(time.Duration(s.now() - sent))
 		}
-	case frame.Pad, frame.Settings:
+	case frame.Pad:
+	case frame.Settings:
+		if len(p) > 0 {
+			settings, err := frame.ParseSettings(p)
+			if err != nil {
+				return err
+			}
+			for _, kv := range settings {
+				switch kv.ID {
+				case frame.SettingVersion:
+					if len(kv.Value) == 2 {
+						s.peerVersion.Store(uint32(binary.BigEndian.Uint16(kv.Value)))
+					}
+				case frame.SettingMaxStreams:
+					if len(kv.Value) == 4 {
+						s.peerMaxStreams.Store(binary.BigEndian.Uint32(kv.Value))
+					}
+				case frame.SettingPadScheme:
+					if len(kv.Value) >= 4 && len(kv.Value)%4 == 0 && len(kv.Value) <= 64 {
+						pts := make([][2]int, 0, len(kv.Value)/4)
+						ok := true
+						for i := 0; i < len(kv.Value); i += 4 {
+							lo := int(binary.BigEndian.Uint16(kv.Value[i:]))
+							hi := int(binary.BigEndian.Uint16(kv.Value[i+2:]))
+							if hi < lo || hi > 1400 {
+								ok = false
+								break
+							}
+							pts = append(pts, [2]int{lo, hi})
+						}
+						if ok && len(pts) > 0 {
+							s.wmu.Lock()
+							s.padTargets = pts
+							s.wmu.Unlock()
+						}
+					}
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -778,7 +892,14 @@ func (s *Session) refundCredit(n int) {
 	}
 	s.mu.Lock()
 	s.credit += int64(n)
+	ws := make([]*Stream, 0, len(s.waiters))
+	for w := range s.waiters {
+		ws = append(ws, w)
+	}
 	s.mu.Unlock()
+	for _, w := range ws {
+		w.notifyWrite()
+	}
 }
 
 func (s *Session) keepalive() {

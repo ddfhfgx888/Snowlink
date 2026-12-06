@@ -247,7 +247,7 @@ func (a *dgAssoc) read(p []byte) (int, error) {
 // write sends one whole record ([len 2][addr][payload]) as a datagram if it
 // fits, else on the stream.
 func (a *dgAssoc) write(p []byte, stream io.Writer) (int, error) {
-	if a.sendOK.Load() && len(p) >= 2 {
+	if a.sendOK.Load() && len(p) >= 2 && int(binary.BigEndian.Uint16(p[:2])) == len(p)-2 {
 		b := make([]byte, 0, len(a.hdr)+len(p)-2)
 		b = append(append(b, a.hdr...), p[2:]...)
 		if err := a.mux.c.SendDatagram(b); err == nil {

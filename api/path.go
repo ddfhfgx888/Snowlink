@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -38,6 +39,8 @@ type psess struct {
 	rate      float64 // bytes/s
 	peak      float64 // decaying maximum of rate: how warm the congestion window probably is
 	idleSince time.Time
+	lastInfo  sockopt.Info
+	hasInfo   bool
 }
 
 // bulkNow is busy without the half-second lag of the tick: bytes moved since
@@ -71,7 +74,6 @@ type path struct {
 	stalls    []time.Time // stalls within 5 min
 	h         float64     // EWMA health
 	loss      float64
-	lastInfo  sockopt.Info
 	last      PathHealth
 	udp       *udpCtl
 }
@@ -142,7 +144,7 @@ func (p *path) dialSession(ctx context.Context) (*psess, error) {
 		}
 		return nil, err
 	}
-	raw, err := c.netDialer().DialContext(ctx, "tcp", hostPort(addrs[0].String(), p.port))
+	raw, err := p.dialTCPAddrs(ctx, addrs)
 	if err != nil {
 		p.dialFailed(err)
 		return nil, err
@@ -152,6 +154,10 @@ func (p *path) dialSession(ctx context.Context) (*psess, error) {
 		raw.Close()
 		p.dialFailed(err)
 		return nil, err
+	}
+	if c.isClosed() || c.currentGen() != gen {
+		tc.Close()
+		return nil, ErrClosed
 	}
 	s := mux.NewSession(tc, mux.Config{
 		Client:             true,
@@ -169,6 +175,11 @@ func (p *path) dialSession(ctx context.Context) (*psess, error) {
 	life := c.cfg.RotateMin + time.Duration(rand.Int64N(int64(c.cfg.RotateMax-c.cfg.RotateMin)+1))
 	ps := &psess{s: s, raw: raw, born: time.Now(), life: life, gen: gen}
 	p.mu.Lock()
+	if c.isClosed() || c.currentGen() != gen {
+		p.mu.Unlock()
+		s.Close()
+		return nil, ErrClosed
+	}
 	p.fails = 0
 	p.backoff = 0
 	p.downUntil = time.Time{}
@@ -222,6 +233,95 @@ func (p *path) dialSession(ctx context.Context) (*psess, error) {
 		p.removeSession(ps)
 	}()
 	return ps, nil
+}
+
+// dialTCPAddrs tries resolved addresses with staggered Happy Eyeballs (250 ms)
+// so dual-stack domains fall back cleanly when one address family is unreachable.
+func (p *path) dialTCPAddrs(ctx context.Context, addrs []netip.Addr) (net.Conn, error) {
+	if len(addrs) == 1 {
+		return p.c.dialRawTCP(ctx, hostPort(addrs[0].Unmap().String(), p.port))
+	}
+	// Interleave address families (RFC 8305) so v4 and v6 both get early turns.
+	var v4, v6 []netip.Addr
+	for _, a := range addrs {
+		a = a.Unmap()
+		if a.Is4() {
+			v4 = append(v4, a)
+		} else {
+			v6 = append(v6, a)
+		}
+	}
+	ordered := make([]netip.Addr, 0, len(addrs))
+	for i := 0; i < len(v4) || i < len(v6); i++ {
+		if i < len(v6) {
+			ordered = append(ordered, v6[i])
+		}
+		if i < len(v4) {
+			ordered = append(ordered, v4[i])
+		}
+	}
+	if len(ordered) > 6 {
+		ordered = ordered[:6]
+	}
+	type dialRes struct {
+		c   net.Conn
+		err error
+	}
+	ch := make(chan dialRes, len(ordered))
+	dctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pending := 0
+	var lastErr error
+	for _, a := range ordered {
+		pending++
+		go func(addr string) {
+			c, err := p.c.dialRawTCP(dctx, addr)
+			ch <- dialRes{c, err}
+		}(hostPort(a.String(), p.port))
+		t := time.NewTimer(250 * time.Millisecond)
+		select {
+		case r := <-ch:
+			t.Stop()
+			pending--
+			if r.err == nil {
+				go func(rem int) {
+					for ; rem > 0; rem-- {
+						if x := <-ch; x.c != nil {
+							x.c.Close()
+						}
+					}
+				}(pending)
+				return r.c, nil
+			}
+			lastErr = r.err
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+			go func(rem int) {
+				for ; rem > 0; rem-- {
+					if x := <-ch; x.c != nil {
+						x.c.Close()
+					}
+				}
+			}(pending)
+			return nil, ctx.Err()
+		}
+	}
+	for ; pending > 0; pending-- {
+		r := <-ch
+		if r.err == nil {
+			go func(rem int) {
+				for ; rem > 0; rem-- {
+					if x := <-ch; x.c != nil {
+						x.c.Close()
+					}
+				}
+			}(pending - 1)
+			return r.c, nil
+		}
+		lastErr = r.err
+	}
+	return nil, lastErr
 }
 
 func (p *path) dialFailed(err error) {
@@ -393,25 +493,31 @@ func (p *path) tick(active bool) {
 			minrtt = m
 		}
 	}
-	// loss from TCP_INFO (Linux/Android only)
+	// loss from TCP_INFO (Linux/Android only), tracked per session to avoid uint32 underflow on rotation
 	if len(p.sessions) > 0 {
-		if info, ok := sockopt.GetInfo(p.sessions[0].raw); ok {
-			ds := float64(info.SegsOut - p.lastInfo.SegsOut)
-			dr := float64(info.Retrans - p.lastInfo.Retrans)
-			if ds > 50 && dr >= 0 {
-				p.loss = 0.8*p.loss + 0.2*math.Min(dr/ds, 1)
+		ps := p.sessions[0]
+		if info, ok := sockopt.GetInfo(ps.raw); ok {
+			if ps.hasInfo && info.SegsOut > ps.lastInfo.SegsOut && info.Retrans >= ps.lastInfo.Retrans {
+				ds := float64(info.SegsOut - ps.lastInfo.SegsOut)
+				dr := float64(info.Retrans - ps.lastInfo.Retrans)
+				if ds > 50 {
+					p.loss = 0.8*p.loss + 0.2*math.Min(dr/ds, 1)
+				}
 			}
-			p.lastInfo = info
+			ps.lastInfo = info
+			ps.hasInfo = true
 		}
 	}
-	// spec §9.3 health score (TCP)
+	// spec §9.3 health score (TCP); prune stale stalls (> 5 min) so slice stays bounded
 	cut := now.Add(-5 * time.Minute)
 	k := 0
 	for _, t := range p.stalls {
 		if t.After(cut) {
+			p.stalls[k] = t
 			k++
 		}
 	}
+	p.stalls = p.stalls[:k]
 	sOK := 1.0
 	if len(p.hs) > 0 {
 		n := 0

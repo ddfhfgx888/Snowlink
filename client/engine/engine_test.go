@@ -461,3 +461,58 @@ routed:
 type urlT = url.URL
 
 func parseURL(s string) (*url.URL, error) { return url.Parse(s) }
+
+func TestUpstreamResolverWorksInGlobalMode(t *testing.T) {
+	dns := startDNS(t, map[string]string{"vpn.example": "203.0.113.9"})
+	cfg := Config{Mode: ModeGlobal}
+	cfg.DNS.DirectDNS = []string{"udp://" + dns.addr}
+	e := newEngine(t, cfg, fakeup.New())
+
+	ips, err := e.upstreamResolver(context.Background(), "vpn.example")
+	if err != nil || len(ips) == 0 || ips[0].String() != "203.0.113.9" {
+		t.Fatalf("upstreamResolver in global mode failed: %v %v", ips, err)
+	}
+	if st := e.Status(); st.DNS.Leaks != 0 {
+		t.Fatalf("upstreamResolver counted as leak: %d", st.DNS.Leaks)
+	}
+}
+
+func TestFakeIPDoesNotMatchIPCIDRRules(t *testing.T) {
+	cfg := Config{
+		Mode: ModeRule,
+		Rules: []route.Rule{
+			{Type: "ip_cidr", Value: "198.18.0.0/15", Action: route.Direct},
+			{Type: "domain", Value: "fake.example", Action: route.Proxy},
+		},
+	}
+	e := newEngine(t, cfg, fakeup.New())
+	n, _ := dnsmessage.NewName("fake.example.")
+	q, _ := (&dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: 1, RecursionDesired: true},
+		Questions: []dnsmessage.Question{{Name: n, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}},
+	}).Pack()
+	resp, err := e.HandleDNS(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m dnsmessage.Message
+	m.Unpack(resp)
+	fake := netip.AddrFrom4(m.Answers[0].Body.(*dnsmessage.AResource).A)
+
+	d, err := e.Route(netip.AddrPortFrom(fake, 443).String(), "tcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Action != route.Proxy {
+		t.Fatalf("fake IP %v matched ip_cidr rule instead of domain rule: %+v", fake, d)
+	}
+}
+
+func TestConfigValidationTUNNameAndFakeIPPrefix(t *testing.T) {
+	if _, err := ParseConfig([]byte(`{"tun":{"enabled":true,"name":"tun0 static 1.2.3.4"}}`)); err == nil {
+		t.Error("unsafe tun.name must be rejected")
+	}
+	if _, err := ParseConfig([]byte(`{"dns":{"fakeip_v4":"198.18.0.0/30"}}`)); err == nil {
+		t.Error("too-small fakeip_v4 prefix must be rejected")
+	}
+}

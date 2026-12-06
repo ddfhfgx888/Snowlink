@@ -268,3 +268,79 @@ func readFull(c net.Conn, b []byte) (int, error) {
 	}
 	return n, nil
 }
+
+type fakeExchanger struct {
+	calls int
+}
+
+func (f *fakeExchanger) Exchange(_ context.Context, q []byte) ([]byte, error) {
+	f.calls++
+	var m dnsmessage.Message
+	if err := m.Unpack(q); err != nil {
+		return nil, err
+	}
+	r := dnsmessage.Message{
+		Header:    dnsmessage.Header{ID: m.ID, Response: true},
+		Questions: m.Questions,
+		Answers: []dnsmessage.Resource{{
+			Header: dnsmessage.ResourceHeader{Name: m.Questions[0].Name, Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET, TTL: 10},
+			Body:   &dnsmessage.TXTResource{TXT: []string{"ok"}},
+		}},
+	}
+	return r.Pack()
+}
+
+func TestLookupDirectBypassAndCacheAndMultiExchanger(t *testing.T) {
+	direct := &recRes{ans: map[string]netip.Addr{
+		"vpn.example":   netip.MustParseAddr("203.0.113.10"),
+		"www.baidu.com": netip.MustParseAddr("220.181.38.149"),
+	}}
+	ex := &fakeExchanger{}
+	s, err := New(Config{
+		Mode:   FakeIP,
+		FakeV4: netip.MustParsePrefix("198.18.0.0/15"),
+		Decide: func(h string) route.Action {
+			if h == "www.baidu.com" {
+				return route.Direct
+			}
+			return route.Proxy
+		},
+		Direct: MultiResolver{direct, ExchangeResolver{Ex: ex}},
+		Proxy:  &recRes{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// LookupDirectBypass must resolve proxy-routed upstream server host without incrementing Leaks.
+	ips, err := s.LookupDirectBypass(ctx, "vpn.example")
+	if err != nil || len(ips) != 1 || ips[0].String() != "203.0.113.10" {
+		t.Fatalf("bypass: %v %v", ips, err)
+	}
+	if s.Stats().Leaks != 0 {
+		t.Fatalf("unexpected leak count: %d", s.Stats().Leaks)
+	}
+	// Second lookup must hit cache without calling direct resolver again.
+	callsBefore := len(direct.calls)
+	ips, err = s.LookupDirectBypass(ctx, "vpn.example")
+	if err != nil || len(ips) != 1 || len(direct.calls) != callsBefore {
+		t.Fatalf("cache miss: calls %d -> %d, err=%v", callsBefore, len(direct.calls), err)
+	}
+	// ClearCache forces fresh lookup.
+	s.ClearCache()
+	_, err = s.LookupDirectBypass(ctx, "vpn.example")
+	if err != nil || len(direct.calls) <= callsBefore {
+		t.Fatalf("after ClearCache: calls=%d err=%v", len(direct.calls), err)
+	}
+
+	// Non-A/AAAA direct query (TXT) must pass through MultiResolver.Exchange.
+	resp, err := s.Handle(ctx, query(t, "www.baidu.com.", dnsmessage.TypeTXT))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := parse(t, resp)
+	if ex.calls != 1 || len(m.Answers) != 1 {
+		t.Fatalf("MultiResolver Exchange did not forward TXT: calls=%d answers=%d", ex.calls, len(m.Answers))
+	}
+}

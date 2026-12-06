@@ -86,7 +86,11 @@ type ClientConfig struct {
 
 	Protect  func(fd uintptr) bool
 	Resolver func(ctx context.Context, host string) ([]netip.Addr, error)
-	Logf     func(format string, args ...any)
+	// Optional custom dialers for proxy chaining (e.g. mihomo dialer-proxy / sing-box detour).
+	// When set, Protect is the caller's responsibility inside these hooks.
+	DialContext  func(ctx context.Context, network, addr string) (net.Conn, error)
+	ListenPacket func(ctx context.Context, network, addr string) (net.PacketConn, error)
+	Logf         func(format string, args ...any)
 }
 
 // GenerateKey returns a fresh random 32-byte key, base64url without padding.
@@ -117,6 +121,12 @@ func DecodeKey(s string) ([]byte, error) {
 
 var fingerprints = map[string]bool{"": true, "chrome": true, "firefox": true, "safari": true, "edge": true, "ios": true, "random": true}
 
+// Bounds on multi-endpoint configs to prevent DoS via untrusted share URIs.
+const (
+	MaxTCPPorts   = 16
+	MaxAltServers = 16
+)
+
 // Validate checks the fields that have no sensible default.
 func (c ClientConfig) Validate() error {
 	if c.Server == "" {
@@ -124,6 +134,12 @@ func (c ClientConfig) Validate() error {
 	}
 	if len(c.Ports) == 0 {
 		return errors.New("snowlink: at least one TCP port is required")
+	}
+	if len(c.Ports) > MaxTCPPorts {
+		return fmt.Errorf("snowlink: too many TCP ports (%d > %d)", len(c.Ports), MaxTCPPorts)
+	}
+	if len(c.AltServers) > MaxAltServers {
+		return fmt.Errorf("snowlink: too many alt servers (%d > %d)", len(c.AltServers), MaxAltServers)
 	}
 	for _, p := range append(append([]int{}, c.Ports...), c.UDPPorts...) {
 		if p <= 0 || p > 65535 {

@@ -13,10 +13,14 @@ import (
 type httpServer struct {
 	ln  net.Listener
 	srv *http.Server
+	tr  *http.Transport
 }
 
 func (s *httpServer) Addr() net.Addr { return s.ln.Addr() }
-func (s *httpServer) Close() error   { return s.srv.Close() }
+func (s *httpServer) Close() error {
+	s.tr.CloseIdleConnections()
+	return s.srv.Close()
+}
 
 // ListenHTTP starts an HTTP proxy supporting CONNECT and plain http:// forwarding.
 func ListenHTTP(addr string, h Handler, user, pass string) (Server, error) {
@@ -34,7 +38,7 @@ func ListenHTTP(addr string, h Handler, user, pass string) (Server, error) {
 	p := &proxyHandler{h: h, tr: tr, user: user, pass: pass}
 	srv := &http.Server{Handler: p, ReadHeaderTimeout: 15 * time.Second}
 	go srv.Serve(ln)
-	return &httpServer{ln: ln, srv: srv}, nil
+	return &httpServer{ln: ln, srv: srv, tr: tr}, nil
 }
 
 type proxyHandler struct {
@@ -139,12 +143,29 @@ func (p *proxyHandler) connect(w http.ResponseWriter, r *http.Request) {
 		remote.Close()
 		return
 	}
-	rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
-	rw.Flush()
+	if _, err := rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		c.Close()
+		remote.Close()
+		return
+	}
+	if err := rw.Flush(); err != nil {
+		c.Close()
+		remote.Close()
+		return
+	}
 	// bytes the client sent before we replied are still in rw's reader
 	if n := rw.Reader.Buffered(); n > 0 {
-		b, _ := rw.Reader.Peek(n)
-		remote.Write(b)
+		b, err := rw.Reader.Peek(n)
+		if err != nil {
+			c.Close()
+			remote.Close()
+			return
+		}
+		if _, err := remote.Write(b); err != nil {
+			c.Close()
+			remote.Close()
+			return
+		}
 	}
 	Relay(c, remote)
 }

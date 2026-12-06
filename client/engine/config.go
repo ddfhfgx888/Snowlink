@@ -138,12 +138,16 @@ func (c Config) Validate() error {
 	if c.DNS.Mode != "fakeip" && c.DNS.Mode != "remote" {
 		return fmt.Errorf("bad dns.mode %q", c.DNS.Mode)
 	}
-	if _, err := netip.ParsePrefix(c.DNS.FakeIPv4); err != nil {
+	if p4, err := netip.ParsePrefix(c.DNS.FakeIPv4); err != nil {
 		return fmt.Errorf("dns.fakeip_v4: %w", err)
+	} else if !p4.Addr().Is4() || p4.Bits() > 29 {
+		return fmt.Errorf("dns.fakeip_v4 %q must be an IPv4 prefix <= /29", c.DNS.FakeIPv4)
 	}
 	if c.DNS.FakeIPv6 != nil && *c.DNS.FakeIPv6 != "" {
-		if _, err := netip.ParsePrefix(*c.DNS.FakeIPv6); err != nil {
+		if p6, err := netip.ParsePrefix(*c.DNS.FakeIPv6); err != nil {
 			return fmt.Errorf("dns.fakeip_v6: %w", err)
+		} else if !p6.Addr().Is6() || p6.Bits() > 125 {
+			return fmt.Errorf("dns.fakeip_v6 %q must be an IPv6 prefix <= /125", *c.DNS.FakeIPv6)
 		}
 	}
 	for _, a := range []string{c.Inbound.Socks, c.Inbound.HTTP} {
@@ -159,8 +163,20 @@ func (c Config) Validate() error {
 		}
 	}
 	if c.TUN.Enabled {
-		if _, err := netip.ParsePrefix(c.TUN.Address); err != nil {
+		if c.TUN.FD < 0 && !isSafeTUNName(c.TUN.Name) {
+			return fmt.Errorf("tun.name %q: must be 1..31 ASCII letters, digits, '_', '.', or '-'", c.TUN.Name)
+		}
+		if p4, err := netip.ParsePrefix(c.TUN.Address); err != nil {
 			return fmt.Errorf("tun.address: %w", err)
+		} else if !p4.Addr().Is4() {
+			return fmt.Errorf("tun.address %q must be IPv4", c.TUN.Address)
+		}
+		if c.TUN.AddressV6 != "" {
+			if p6, err := netip.ParsePrefix(c.TUN.AddressV6); err != nil {
+				return fmt.Errorf("tun.address_v6: %w", err)
+			} else if !p6.Addr().Is6() {
+				return fmt.Errorf("tun.address_v6 %q must be IPv6", c.TUN.AddressV6)
+			}
 		}
 		for _, r := range c.TUN.ExcludeRoutes {
 			if _, err := netip.ParsePrefix(r); err != nil {
@@ -172,6 +188,20 @@ func (c Config) Validate() error {
 		return fmt.Errorf("bad final action %q", c.Final)
 	}
 	return nil
+}
+
+func isSafeTUNName(name string) bool {
+	if len(name) == 0 || len(name) > 31 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		ch := name[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // ParseConfig decodes JSON, rejecting unknown fields (typos in a UI-written file should be loud).

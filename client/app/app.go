@@ -125,6 +125,10 @@ func (a *App) SetSettings(c engine.Config) (restartRequired bool, err error) {
 func (a *App) Start(ctx context.Context, override *engine.Config, tunFD int) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.startLocked(ctx, override, tunFD)
+}
+
+func (a *App) startLocked(ctx context.Context, override *engine.Config, tunFD int) error {
 	if a.eng != nil && a.eng.Status().Running {
 		return errors.New("already running")
 	}
@@ -135,7 +139,6 @@ func (a *App) Start(ctx context.Context, override *engine.Config, tunFD int) err
 	if cfg.DataDir == "" {
 		cfg.DataDir = a.opts.DataDir
 	}
-	a.tunFD = tunFD
 	if tunFD >= 0 {
 		cfg.TUN.Enabled, cfg.TUN.FD = true, tunFD
 	}
@@ -151,6 +154,7 @@ func (a *App) Start(ctx context.Context, override *engine.Config, tunFD int) err
 	if err := e.Start(ctx); err != nil {
 		return err
 	}
+	a.tunFD = tunFD
 	a.eng = e
 	return nil
 }
@@ -158,10 +162,18 @@ func (a *App) Start(ctx context.Context, override *engine.Config, tunFD int) err
 func (a *App) Stop() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.eng == nil {
-		return nil
+	return a.stopLocked(false)
+}
+
+func (a *App) stopLocked(keepTUNFD bool) error {
+	var err error
+	if a.eng != nil {
+		err = a.eng.Stop()
 	}
-	err := a.eng.Stop()
+	if !keepTUNFD && a.tunFD >= 0 {
+		closeFD(a.tunFD)
+		a.tunFD = -1
+	}
 	return err
 }
 
@@ -185,16 +197,15 @@ func (a *App) Status() engine.Status {
 }
 
 func (a *App) SetMode(m engine.Mode) error {
-	a.mu.Lock()
-	a.settings.Mode = m
-	e := a.eng
-	s := a.settings
-	a.mu.Unlock()
-	if e != nil && e.Status().Running {
-		if err := e.SetMode(m); err != nil {
-			return err
-		}
+	switch m {
+	case engine.ModeRule, engine.ModeGlobal, engine.ModeDirect:
+	default:
+		return fmt.Errorf("bad mode %q", m)
 	}
+	a.mu.Lock()
+	s := a.settings
+	s.Mode = m
+	a.mu.Unlock()
 	_, err := a.SetSettings(s)
 	return err
 }
@@ -204,16 +215,16 @@ func (a *App) Activate(ctx context.Context, id string) error {
 	if err := a.store.SetActive(id); err != nil {
 		return err
 	}
-	if !a.Running() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.eng == nil || !a.eng.Status().Running {
 		return nil
 	}
-	a.mu.Lock()
 	tunFD := a.tunFD
-	a.mu.Unlock()
-	if err := a.Stop(); err != nil {
+	if err := a.stopLocked(true); err != nil {
 		return err
 	}
-	return a.Start(ctx, nil, tunFD)
+	return a.startLocked(ctx, nil, tunFD)
 }
 
 // LocalProxyURL returns the running local proxy for subscription fetching via=proxy ("" if none).

@@ -6,7 +6,9 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 	"snowlink.local/client/route"
@@ -41,14 +43,32 @@ type Stats struct {
 	FakeEntries                                      int
 }
 
+const (
+	maxCacheEntries = 2048
+	cacheTTL        = 30 * time.Second
+)
+
+type dnsCacheKey struct {
+	scope string
+	host  string
+	net   string
+}
+
+type dnsCacheEntry struct {
+	ips []netip.Addr
+	exp time.Time
+}
+
 // Server answers DNS queries.
 type Server struct {
-	cfg  Config
-	v4   *Pool
-	v6   *Pool
-	st   struct{ q, fake, fwd, blocked, errs, leaks atomic.Uint64 }
-	mode atomic.Value // Mode
-	noV6 atomic.Bool
+	cfg     Config
+	v4      *Pool
+	v6      *Pool
+	st      struct{ q, fake, fwd, blocked, errs, leaks atomic.Uint64 }
+	mode    atomic.Value // Mode
+	noV6    atomic.Bool
+	cacheMu sync.Mutex
+	cache   map[dnsCacheKey]dnsCacheEntry
 }
 
 func New(cfg Config) (*Server, error) {
@@ -58,13 +78,16 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Mode == "" {
 		cfg.Mode = FakeIP
 	}
-	s := &Server{cfg: cfg}
+	s := &Server{cfg: cfg, cache: make(map[dnsCacheKey]dnsCacheEntry)}
 	if cfg.Mode == FakeIP {
-		if !cfg.FakeV4.IsValid() {
-			return nil, errors.New("dnsx: fakeip mode needs fakeip_v4")
+		if !cfg.FakeV4.IsValid() || !cfg.FakeV4.Addr().Is4() || cfg.FakeV4.Bits() > 29 {
+			return nil, errors.New("dnsx: fakeip mode needs IPv4 fakeip_v4 prefix <= /29")
 		}
 		s.v4 = NewPool(cfg.FakeV4)
 		if cfg.FakeV6.IsValid() {
+			if !cfg.FakeV6.Addr().Is6() || cfg.FakeV6.Bits() > 125 {
+				return nil, errors.New("dnsx: fakeip_v6 must be an IPv6 prefix <= /125")
+			}
 			s.v6 = NewPool(cfg.FakeV6)
 		}
 	}
@@ -73,6 +96,13 @@ func New(cfg Config) (*Server, error) {
 		s.cfg = cfg
 	}
 	return s, nil
+}
+
+// ClearCache drops cached DNS answers (e.g. after a network switch).
+func (s *Server) ClearCache() {
+	s.cacheMu.Lock()
+	clear(s.cache)
+	s.cacheMu.Unlock()
 }
 
 // DisableV6 makes AAAA queries return empty answers (used when the TUN has no IPv6).
@@ -109,30 +139,75 @@ func (s *Server) Stats() Stats {
 }
 
 // LookupHost resolves host for a connection the engine will make itself, using the resolver that
-// matches the routing action. It is the only way the engine resolves names.
+// matches the routing action.
 func (s *Server) LookupHost(ctx context.Context, host string, act route.Action) ([]netip.Addr, error) {
 	switch act {
 	case route.Proxy:
-		return s.lookupBoth(ctx, s.cfg.Proxy, host)
+		return s.lookupBoth(ctx, "proxy", s.cfg.Proxy, host)
 	case route.Direct:
 		if s.cfg.Decide(host) == route.Proxy {
 			s.st.leaks.Add(1) // a direct lookup for a proxy-routed name: must never happen
 			return nil, errors.New("dnsx: refusing direct lookup of proxy-routed name")
 		}
-		return s.lookupBoth(ctx, s.cfg.Direct, host)
+		return s.lookupBoth(ctx, "direct", s.cfg.Direct, host)
 	}
 	return nil, errors.New("dnsx: blocked")
 }
 
-func (s *Server) lookupBoth(ctx context.Context, r Resolver, host string) ([]netip.Addr, error) {
+// LookupDirectBypass resolves host directly using the direct resolver without consulting Decide.
+// This is strictly for resolving the proxy's own upstream server hostnames so they never deadlock
+// trying to route through themselves.
+func (s *Server) LookupDirectBypass(ctx context.Context, host string) ([]netip.Addr, error) {
+	return s.lookupBoth(ctx, "direct", s.cfg.Direct, host)
+}
+
+func (s *Server) lookupIP(ctx context.Context, scope string, r Resolver, host, network string) ([]netip.Addr, error) {
 	if r == nil {
 		return nil, errors.New("dnsx: no resolver configured")
 	}
-	v4, err4 := r.LookupIP(ctx, host, "ip4")
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	key := dnsCacheKey{scope: scope, host: h, net: network}
+	now := time.Now()
+	s.cacheMu.Lock()
+	if ent, ok := s.cache[key]; ok {
+		if now.Before(ent.exp) {
+			out := append([]netip.Addr(nil), ent.ips...)
+			s.cacheMu.Unlock()
+			return out, nil
+		}
+		delete(s.cache, key)
+	}
+	s.cacheMu.Unlock()
+
+	ips, err := r.LookupIP(ctx, h, network)
+	if err != nil || len(ips) == 0 {
+		return ips, err
+	}
+	s.cacheMu.Lock()
+	if len(s.cache) >= maxCacheEntries {
+		for k, v := range s.cache {
+			if !now.Before(v.exp) {
+				delete(s.cache, k)
+			}
+		}
+		if len(s.cache) >= maxCacheEntries {
+			clear(s.cache)
+		}
+	}
+	s.cache[key] = dnsCacheEntry{ips: append([]netip.Addr(nil), ips...), exp: time.Now().Add(cacheTTL)}
+	s.cacheMu.Unlock()
+	return ips, nil
+}
+
+func (s *Server) lookupBoth(ctx context.Context, scope string, r Resolver, host string) ([]netip.Addr, error) {
+	if r == nil {
+		return nil, errors.New("dnsx: no resolver configured")
+	}
+	v4, err4 := s.lookupIP(ctx, scope, r, host, "ip4")
 	if len(v4) > 0 {
 		return v4, nil
 	}
-	v6, err6 := r.LookupIP(ctx, host, "ip6")
+	v6, err6 := s.lookupIP(ctx, scope, r, host, "ip6")
 	if len(v6) > 0 {
 		return v6, nil
 	}
@@ -192,8 +267,10 @@ func (s *Server) Handle(ctx context.Context, q []byte) ([]byte, error) {
 	}
 
 	res := s.cfg.Direct
+	scope := "direct"
 	if act == route.Proxy {
 		res = s.cfg.Proxy
+		scope = "proxy"
 	}
 	if res == nil {
 		s.st.errs.Add(1)
@@ -208,7 +285,7 @@ func (s *Server) Handle(ctx context.Context, q []byte) ([]byte, error) {
 			nw = "ip6"
 		}
 		s.st.fwd.Add(1)
-		ips, err := res.LookupIP(ctx, host, nw)
+		ips, err := s.lookupIP(ctx, scope, res, host, nw)
 		if err != nil {
 			s.st.errs.Add(1)
 			if isNotFound(err) {

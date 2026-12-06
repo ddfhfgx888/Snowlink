@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # snowlink 服务端交互式安装脚本 / snowlink server interactive installer
 #
-#   wget -O install.sh https://github.com/ddfhfgx888/snowlink/releases/latest/download/snowlink-install.sh
+#   wget -O install.sh https://github.com/ddfhfgx888/Snowlink/releases/latest/download/snowlink-install.sh
 #   less install.sh                                           # 请先看一遍脚本 / read it first
 #   sha256sum install.sh                                      # 与发布页公布的哈希核对 / compare with the release page
 #   sudo bash install.sh                                      # 打开菜单 / opens the menu
@@ -21,7 +21,7 @@ SCRIPT_VERSION="1.1"
 #   $SNOWLINK_BASE_URL/SHA256SUMS                    ("<sha256>  <文件名>" 每行一个)
 # 指定 --version vX.Y.Z 时自动切换到 /releases/download/vX.Y.Z
 # ---------------------------------------------------------------------------
-SNOWLINK_BASE_URL="${SNOWLINK_BASE_URL:-https://github.com/ddfhfgx888/snowlink/releases/latest/download}"
+SNOWLINK_BASE_URL="${SNOWLINK_BASE_URL:-https://github.com/ddfhfgx888/Snowlink/releases/latest/download}"
 SNOWLINK_VERSION="${SNOWLINK_VERSION:-latest}"
 
 # ------------------------------- 常量 / constants ---------------------------
@@ -1214,8 +1214,13 @@ cmd_update() {
   if [ -f "$BIN" ] && [ "$(sha_of "$BIN")" = "$(sha_of "$NEW_BIN")" ]; then
     info "已经是这个版本，无需更新" "already at this version; nothing to update"; return 0
   fi
-  if [ -z "$DEST" ] && ! STATE_DIRECTORY=$(mktemp -d) "$NEW_BIN" check -c "$ETC/server.json"; then
-    die "新版本无法读取现有配置，未更新（可能需要同时更新配置）" "the new version cannot read the current config; not updated"
+  if [ -z "$DEST" ]; then
+    local sd; sd=$(mktemp -d)
+    if ! STATE_DIRECTORY="$sd" "$NEW_BIN" check -c "$ETC/server.json"; then
+      rm -rf "$sd"
+      die "新版本无法读取现有配置，未更新（可能需要同时更新配置）" "the new version cannot read the current config; not updated"
+    fi
+    rm -rf "$sd"
   fi
   install_binary_files
   install_self
