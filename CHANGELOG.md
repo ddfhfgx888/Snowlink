@@ -1,4 +1,27 @@
-# CHANGELOG（snowlink 第一版全套客户端适配与一键换核工具）
+# CHANGELOG
+
+## v0.2.0（全面安全加固、并发/性能优化与协议运维增强）
+
+### 安全与稳定性修复
+- **QUIC Brutal 防崩溃**：修复 `pacer` 零带宽除零 panic 及 `cc.Brutal` 极值速率整数溢出，统一将速率钳位在安全区间（`64 KiB/s` ~ `1 TiB/s`）并受服务端全局/单用户上限约束。
+- **连接上限与资源泄漏修复**：修复 TCP 超过 `max_sessions` 时的连接泄漏（统一转入 `tlsx.FallbackConn` 伪装回落），并在 QUIC 通道同步实施全局与单用户 `max_sessions` 限制。
+- **`mux` 并发与内存防护**：修复 `synCh` 重复关闭 panic、`Write`/`ReadFrom` 抢占 `synSent` 导致的丢 SYN 与服务端先发死锁、`s.hi` 控制队列无界 OOM（新增 4 MiB `MaxControlQueue`）、`Stream ID == 0` 恶意 `SYN`、畸形控制帧长度及 `ParseHeader` 短切片越界；`rbuf` 改为环形缓冲并修复定时器泄漏。
+- **TLS / QUIC 握手加固**：修复 `fp=random` 命中非 TLS 1.3 指纹导致 EKM 失败的问题；强化 `withinSkew` 无溢出校验、`WaitSynAck` 临时超时可重试且保留读超时、Datagram 长度前缀校验。
+- **`api/` 拨号与探测稳定化**：修复 `udpCtl.probe` 过期探测竞态与认证失败 socket 泄漏、Hedge 持锁写死锁/数据错乱、`TCP_INFO` `uint32` 下溢、双栈多地址 Happy Eyeballs 拨号，以及 `hopConn` 零分配缓冲池与来源 IP 过滤。
+- **客户端（`client/`）修复**：修复域名服务器在规则/全局模式下被 `dnsx` 拒绝解析的问题（新增 `LookupDirectBypass`）、FakeIP 误触发 `ip_cidr`/`geoip` 规则、`MultiResolver` 透传 `Exchanger`、新增 TTL DNS 缓存、修复 TUN 启动顺序与 Windows `bind_windows.go`/`wintun` 关闭竞态、Android 切节点 `tunFD` 复用与事件泵重建、订阅更新期删除竞态、SOCKS5 UDP 零分配切片解析及 `trackedConn` 零拷贝统计。
+- **脚本与 CI 加固**：修复 `install.sh` 覆盖 `KEY` 环境变量及 `snowlink-install.sh` 临时目录泄漏；`ci.yml` 为 `client` 开启 `-race`；`release.yml` 收敛最小权限、锁定 `appdmg@0.6.6`，并修复 `v2rayN`（.NET 10 TUnit）与 `Clash Verge`（`pnpm@12.18.0`）构建配置。
+
+### 新增特性与运维增强
+- **QUIC 原生 HTTP/3 伪装回落**：接入 `quic-go/http3`，主动探测或未认证 QUIC 访问直接由真实 HTTP/3 服务响应伪装站。
+- **可选 TCP HTTP/2 伪装回落**：新增 `cover.http2`，支持 HTTP/2 ALPN 伪装回落。
+- **`Settings` TLV 能力协商**：支持协议版本、最大流数及服务端动态下发握手填充方案（`pad_targets`）。
+- **服务端运维增强**：支持 `SIGHUP` 热重载配置与优雅停机 `Shutdown`、单用户配额（`max_sessions` / `max_udp_mbps`）、TCP+QUIC 实时聚合流量统计与 Prometheus `/metrics` 端点、出站 ACL（`block_ports` / `block_domains` / `block_cidrs` 及 CGNAT/NAT64/Benchmark 网段屏蔽）。
+- **代理链钩子与文档同步**：`api.ClientConfig` 新增 `DialContext` / `ListenPacket`；同步更新 `docs/SPEC.md` 线格式规范并全面改版 `README.md`。
+- **测试与 Fuzz 覆盖**：新增覆盖核心协议、服务端 HTTP/3 回落/热重载/ACL 与客户端全路径的回归测试及 4 组 Fuzz 测试。
+
+---
+
+## v0.1.0（snowlink 第一版全套客户端适配与一键换核工具）
 
 > 构建基准提交：`89721d9` 及后续各组件适配提交（同源构建，不含二进制文件进 git；完整产物由 `.github/workflows/release.yml` 自动构建并输出 `SHA256SUMS`）。
 

@@ -19,26 +19,41 @@ Using `HKDF-SHA256` with empty salt and 32-byte output length (`core/auth/auth.g
 
 ### 1.2 TCP Carrier Handshake (Outer TLS + In-Tunnel Auth)
 
-1. The client establishes a standard **TLS 1.3** connection to the server using the server's real certificate (validated via system root CAs, or via SPKI SHA-256 `pin` for self-signed certificates). ALPN negotiates `http/1.1`.
+1. The client establishes a standard **TLS 1.3** connection (`MinVersion: TLS 1.3`, renegotiation disabled) to the server using the server's real certificate (validated via system root CAs, or via SPKI SHA-256 `pin` for self-signed certificates). The client offers ALPN `http/1.1`; the server also accepts `h2` when `cover.http2` is enabled so HTTP/2 cover probers receive native HTTP/2 fallback responses.
 2. Both sides export 32 bytes of TLS keying material (`EKM`) via RFC 5705 / TLS 1.3 Exporter:
    - Label: `"EXPORTER-snowlink-tcp-auth"`
    - Context: empty
    - Length: 32 bytes
-3. Immediately after the TLS handshake, the client computes and sends a 32-byte authentication token inside the encrypted TLS stream:
+3. Immediately after the TLS handshake, the client computes and sends the authentication header with random handshake padding inside the encrypted TLS stream:
    ```
-   Token = HMAC-SHA256(AuthKey, "snowlink v2 tcp" || EKM)
+   Token  = HMAC-SHA256(AuthKey, "snowlink v2 tcp" || EKM)   # 32 bytes
+   Auth   = Token (32B) || PadLen (2B BE) || Pad (PadLen bytes, 0..4096)
    ```
 4. **Server verification**:
-   - The server compares the first 32 bytes against each configured user's expected `Token` (bound to this specific TLS session's `EKM`, preventing replay across connections).
-   - **Match**: the connection transitions into the snowlink multiplex session (Section 2). The server sends its initial frame so the client can confirm authentication.
-   - **Mismatch / timeout**: the server replays the buffered bytes transparently to `cover.upstream` (an ordinary HTTP/1.1 website) or serves a fallback 404 response. Active probers without a valid key observe a standard HTTPS website.
+   - The server reads 32 bytes and compares against each configured user's expected `Token` (bound to this specific TLS session's `EKM`, preventing replay across connections).
+   - **Match**: the server reads `PadLen` (rejecting `PadLen > 4096`), discards `Pad`, and transitions the connection into the snowlink multiplex session (Section 2). If the server's global or per-user session cap is exceeded, the server falls back to cover handling instead of exposing a distinct rejection error.
+   - **Mismatch / timeout**: the server replays the buffered bytes transparently to `cover.upstream` (an ordinary HTTP/1.1 or HTTP/2 website) or serves a built-in fallback response (bounded by `limits.max_fallbacks`). Active probers without a valid key observe a standard HTTPS website.
 
 ### 1.3 QUIC / UDP Carrier Handshake
 
 1. The client establishes a QUIC connection to the server using the same TLS certificate and ALPN `"h3"`.
-2. The client opens a bidirectional control stream and authenticates with a timestamped HMAC derived from `QUICKey` and the QUIC TLS exporter (`"snowlink quic v1"`), subject to `MaxSkew = ±120 s`.
-3. The control stream also carries congestion mode negotiation (`SETCC`: BBR vs Brutal with requested `UpMbps`/`DownMbps`) and per-second sender statistics (sent/acked/lost packets and RTT) used for policing and blackhole detection.
-4. Unauthenticated QUIC connections are closed after 5 seconds with `H3_NO_ERROR`.
+2. Both sides export 32 bytes of QUIC TLS keying material (`EKM`) using label `"snowlink quic v1"`.
+3. The client opens a bidirectional control stream (opening no unidirectional streams) and sends a 50-byte authentication message:
+   ```
+   [Version (1B = 1)][Timestamp (8B BE unix sec)][HMAC-SHA256 (32B)][CCMode (1B)][DownBps (8B BE)]
+   ```
+   where `HMAC-SHA256 = HMAC(QUICKey, EKM || Timestamp)` and `|Timestamp - now| <= 120 s`. `CCMode` is `0` (BBR) or `1` (Brutal).
+4. **Server verification & proof**:
+   - On match, the server replies on the control stream with a 32-byte proof `HMAC-SHA256(QUICKey, EKM || "server proof")` and enforces global/per-user session and Brutal rate limits.
+   - On mismatch, timeout, or when a standard HTTP/3 client opens unidirectional control/QPACK streams, the server hands the QUIC connection directly to an **HTTP/3 cover server** (reverse-proxying `cover.upstream` or serving the built-in cover handler) so active HTTP/3 probers see a genuine HTTP/3 website.
+5. **Control stream framing**: after authentication, both sides exchange TLV messages `[Type (1B)][Len (2B BE, <= 4096)][Payload]`:
+   - `1` (`SETCC`): `[CCMode (1B)][DownBps (8B BE)]` — client updates server downlink congestion mode/rate.
+   - `2` (`Stats`): per-second sender report (`dur_ms`, `sent`, `acked`, `lost`, `srtt_us`, `min_rtt_us`, `capped`) used for policing and blackhole detection.
+6. **Proxy streams**: each proxied TCP, UDP, or Speed stream opens a new bidirectional QUIC stream with header:
+   ```
+   [Kind (1B)][Addr (SOCKS5)][HedgeID (8B BE)]
+   ```
+   The server replies with a 1-byte status (`0` = connected/OK, nonzero = `RST` error code from Section 2.4) before forwarding payload bytes.
 
 ---
 
@@ -65,23 +80,23 @@ After TCP authentication succeeds, all traffic is framed with a 7-byte header (`
 | Type | Name | Payload Format | Semantics |
 |---|---|---|---|
 | `0` | `Data` | Raw application bytes (≤ 16,384 B) | Stream payload |
-| `1` | `SYN` | `Kind (1B)` + Address (for TCP/UDP) or `uint32` count (for Speed) | Open a new logical stream (optimistic; `Data` may follow immediately) |
+| `1` | `SYN` | `Kind (1B)` + Address (`SOCKS5`) + optional `HedgeID (8B BE)` | Open a new logical stream (`Stream ID` MUST be nonzero; optimistic: `Data` may follow immediately) |
 | `2` | `FIN` | Empty | Half-close write side of stream |
 | `3` | `RST` | `Code (1B)` + optional UTF-8 message | Abort stream with error code |
 | `4` | `Window` | `Increment (4B BE uint32)` | Flow-control credit update (`Stream ID = 0` updates session window) |
 | `5` | `Ping` | 8 bytes opaque | Keepalive / RTT probe |
 | `6` | `Pong` | Echoes 8-byte Ping payload | Keepalive response |
 | `7` | `Pad` | Arbitrary bytes (ignored) | Handshake & inner-TLS record padding |
-| `8` | `Settings` | TLV options (reserved) | Session parameters |
+| `8` | `Settings` | TLV list: `[ID (2B BE)][Len (2B BE)][Val]` | Session capability & padding scheme negotiation (`1`=Version, `2`=MaxStreams, `3`=Keepalive, `4`=PadScheme target `(min, max)` pairs as 2B BE `uint16` pairs) |
 | `9` | `SYNACK` | Empty | Server confirms target connection established |
 
 ### 2.2 Stream Kinds (`SYN` Payload Byte 0)
 
 | Kind | Name | Description |
 |---|---|---|
-| `1` | `KindTCP` | Proxied TCP stream; followed by SOCKS5-encoded target address |
+| `1` | `KindTCP` | Proxied TCP stream; followed by SOCKS5-encoded target address and optional 8-byte `HedgeID` |
 | `2` | `KindUDP` | Proxied UDP association (idle timeout 120 s) |
-| `3` | `KindSpeed` | Authenticated speed-test stream for auto-mode carrier probing |
+| `3` | `KindSpeed` | Authenticated speed-test stream for auto-mode carrier probing; client writes a 4-byte BE `uint32` byte count on the stream and server responds with random/zero bytes up to 16 MiB |
 
 ### 2.3 Address Encoding (SOCKS5 Style)
 
@@ -128,7 +143,7 @@ A UDP association supports datagrams up to 65,507 bytes and closes after 120 s o
 
 - **Port Hopping**: When the client URI specifies a UDP port range (e.g. `udp=443,20000-20100`, ≥ 3 contiguous ports), the client hops to a new local UDP socket and a random destination port in the set every `UDPHopInterval` (default `30s`, ±30% jitter, minimum `5s`). The server follows the client's latest peer address (`DisablePathManager`) and redirects the hop range via `iptables`/`ip6tables` `REDIRECT` rules.
 - **Congestion Control (UDP/QUIC)**:
-  - If `up` / `down` bandwidth (Mbps) is specified, that direction uses **Brutal** pacing at the configured rate, with automatic safety backoff when sustained loss > 25% or policing plateau is detected.
+  - If `up` / `down` bandwidth (Mbps) is specified, that direction uses **Brutal** pacing at the configured rate (clamped to `[64 KiB/s, 1 TiB/s]` and capped by server/per-user `max_udp_mbps`), with automatic safety backoff to BBR when sustained loss > 20% or a policing plateau is detected.
   - Otherwise, **BBR** (loss-tolerant profile) is used with fixed 32 MiB stream / 64 MiB connection receive windows.
 
 ---
@@ -144,10 +159,10 @@ snowlink://<key>@<host>:<port>[?<query>][#<name>]
 | `<key>` | Yes | 32-byte PSK, unpadded base64url | `q3V...` |
 | `<host>` | Yes | Primary IPv4, `[IPv6]`, or domain | `example.com`, `[2001:db8::7]` |
 | `<port>` | Yes | Primary TCP port | `443` |
-| `ports` | No | Comma-separated TCP port list | `ports=443,8443,2053` |
+| `ports` | No | Comma-separated TCP port list (max 16 ports) | `ports=443,8443,2053` |
 | `udp` | No | Comma-separated UDP ports and/or ranges (`a-b`); omitted = no UDP | `udp=443,20000-20100` |
 | `hop` | No | Port-hopping interval (`30s`, `1m`, or seconds); `0` = off | `hop=20s` |
-| `alt` | No | Additional server addresses (e.g. IPv6), comma-separated | `alt=[2001:db8::7]` |
+| `alt` | No | Additional server addresses (e.g. IPv6), comma-separated (max 16 entries) | `alt=[2001:db8::7]` |
 | `sni` | Conditional | TLS Server Name (defaults to `<host>`; **required** when `<host>` is an IP) | `sni=example.com` |
 | `pin` | Conditional | Server cert SPKI SHA-256 (unpadded base64url); **required** for self-signed certs | `pin=47DEQpj8...` |
 | `qsni` | No | QUIC SNI (defaults to `sni`) | `qsni=example.com` |

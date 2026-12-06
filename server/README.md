@@ -5,7 +5,7 @@
 ## 一键交互式安装（推荐）
 
 ```sh
-wget -O install.sh https://github.com/ddfhfgx888/snowlink/releases/latest/download/snowlink-install.sh
+wget -O install.sh https://github.com/ddfhfgx888/Snowlink/releases/latest/download/snowlink-install.sh
 less install.sh                                      # 先看一遍；也可 sha256sum 后与发布页公布的哈希核对
 sudo bash install.sh                                 # 打开菜单；装好后以后直接运行 `snowlink`
 ```
@@ -56,21 +56,24 @@ snowlink-server selfsign -name example.com -dir /etc/snowlink        # 生成自
 | `listen` | **统一写法**：每个地址同时监听 TCP 和 UDP（QUIC），端口号相同；它的第一个端口是分享链接的主端口 | 推荐 |
 | `listen_tcp` | 额外的只走 TCP 的端口；建议总共 3–6 个端口 | 空 |
 | `listen_udp` | 额外的只走 UDP 的端口；`listen` 和它都为空则不提供 UDP 承载 | 空 |
-| `users[].name/key` | 用户名与 32 字节密钥（base64url） | 必填 |
+| `users[].name/key` | 用户名与 32 字节密钥（base64url）；可选单用户限额 `max_sessions`、`max_udp_mbps` | 必填 |
 | `tls.cert` / `tls.key` | 服务端自己的证书链与私钥（PEM），和普通网站一样；相对路径相对于配置文件所在目录。文件被 certbot 等更新后一分钟内自动换上 | 必填（用 `tls.acme` 时可省略） |
 | `tls.acme` | 自动申请、续期免费证书，见下节 | 关闭 |
 | `tls.server_name` | 写进分享链接的 SNI | 证书里的第一个域名（ACME：第一个域名） |
-| `cover.upstream` | 明文 HTTP 地址（如本机 nginx 的 `127.0.0.1:8080`）；完成 TLS 但没通过认证的访问者看到的就是它 | 空 = 内置的 404 页面 |
+| `cover.upstream` / `cover.http2` | 明文 HTTP 地址（如本机 nginx 的 `127.0.0.1:8080`）；完成 TLS 但没通过认证的访问者看到的就是它（QUIC 自动提供原生 HTTP/3 回落；`cover.http2: true` 额外开启 TCP HTTP/2 伪装回落） | 空 = 内置 404 / `false` |
 | `dns.servers` / `prefer` | 服务端解析目标域名用的 DNS；`ipv4`/`ipv6` 优先 | 系统解析器 |
-| `outbound.allow_private` | 允许代理到内网/回环地址 | false（防止被当跳板打内网） |
-| `limits.max_sessions` | 并发 TLS/QUIC 会话上限，超出的连接按伪装站点处理 | 512 |
+| `outbound.allow_private` | 允许代理到内网/回环/CGNAT/NAT64 地址 | false（防止被当跳板打内网） |
+| `outbound.block_ports` / `block_domains` / `block_cidrs` | 出站 ACL 拦截规则（端口列表、域名后缀、IP CIDR） | 空 |
+| `limits.max_sessions` / `max_sessions_per_user` / `max_fallbacks` | 全局 / 单用户并发会话上限（TCP+QUIC 统一生效，超限连接走伪装回落）与并发回落上限 | 512 / 0 / 256 |
 | `limits.memory_mb` | 流控窗口自动增长的总预算 | 256 |
 | `limits.max_udp_mbps` | 客户端可请求的 Brutal 发送速率上限（对应 HY2 服务端的带宽上限） | 0 = 不限 |
-| `padding` / `inner_tls_pad` | 握手期填充 / 内层 TLS 握手填充 | true / true |
+| `padding` / `inner_tls_pad` / `pad_targets` | 握手期填充 / 内层 TLS 握手填充 / 自定义下发填充区间（经 `Settings` TLV 协商） | true / true / 默认 |
 | `congestion` | 面向客户端的 TCP 拥塞控制 | `bbr` |
 | `notsent_lowat` | `TCP_NOTSENT_LOWAT`，降低负载下的交互延迟 | 131072 |
-| `stats_listen` | 本机 JSON 统计端口，如 `127.0.0.1:9090`，**不要暴露到公网** | 关闭 |
+| `stats_listen` | 本机统计端口（如 `127.0.0.1:9090`）：`/` 返回实时 JSON 统计、`/metrics` 返回 Prometheus 指标，**不要暴露到公网** | 关闭 |
 | `subscription` | 自适应订阅链接，见下节 | 关闭 |
+
+> **热重载与优雅停机**：修改用户、限额或出站 ACL 后，执行 `sudo kill -HUP $(pidof snowlink-server)` 即可热重载配置而不断开现有连接；`SIGINT`/`SIGTERM` 会先停止接收并最多等待 5 秒优雅排空会话。
 
 ## 订阅链接（自适应）
 
