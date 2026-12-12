@@ -516,3 +516,52 @@ func TestRingBufferWraparound(t *testing.T) {
 		}
 	}
 }
+
+// Idle keep-alive streams hold large granted windows but no data. They must
+// not use up the budget: a new download still gets its first window and may
+// grow. (When grants were charged, a long-running client ended up with
+// 256 KiB windows, about 15 Mbit/s per stream at 130 ms.)
+func TestIdleStreamsDoNotStarveNewOnes(t *testing.T) {
+	b := &Budget{Limit: 16 << 20}
+	c, s := pair(t, Config{Budget: b, FirstStreamWindow: 2 << 20, FirstSessionWindow: 4 << 20}, Config{})
+	defer c.Close()
+	defer s.Close()
+	go func() {
+		for {
+			if _, err := s.Accept(); err != nil {
+				return
+			}
+		}
+	}()
+	win := func(st *Stream) uint32 {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		return st.rwin
+	}
+	for i := 0; i < 100; i++ {
+		st, err := c.Open(1, "idle:1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		if w := win(st); w != 2<<20 {
+			t.Fatalf("stream %d: first window %d, want %d", i, w, 2<<20)
+		}
+	}
+	if u := b.Used(); u != 0 {
+		t.Fatalf("idle streams use %d bytes of the budget", u)
+	}
+	// data nobody reads does count, and stops speculative grants
+	b.add(12 << 20)
+	st, err := c.Open(1, "late:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Write([]byte("x"))
+	if w := win(st); w != DefaultStreamWindow {
+		t.Fatalf("window %d granted although the budget is in use", w)
+	}
+	b.add(-12 << 20)
+}

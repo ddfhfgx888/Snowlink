@@ -37,43 +37,38 @@ var (
 	ErrControlOverflow = errors.New("mux: control write queue overflow")
 )
 
-// Budget bounds the total auto-tuned window growth across all sessions of a process.
+// Budget bounds the receive memory of all sessions of a process: once the
+// data received but not yet read by the applications reaches Limit, receive
+// windows stop growing.
+//
+// Only buffered data is counted, not the windows granted. A granted window
+// cannot be taken back, so when grants were charged, idle keep-alive streams
+// held on to what they had once needed. A client that had been running for a
+// while had nothing left, and new downloads stayed at the 256 KiB initial
+// window (about 15 Mbit/s each at 130 ms).
 type Budget struct {
 	Limit int64
 	used  atomic.Int64
 }
 
-func (b *Budget) take(n int64) bool {
-	if b == nil {
-		return true
-	}
-	if b.used.Add(n) > b.Limit {
-		b.used.Add(-n)
-		return false
-	}
-	return true
-}
-
-func (b *Budget) give(n int64) {
-	if b != nil && n > 0 {
-		b.used.Add(-n)
+func (b *Budget) add(n int) {
+	if b != nil {
+		b.used.Add(int64(n))
 	}
 }
 
-// takeSoft is take, but refuses once half of the budget is in use, so that
+// allow reports whether a window may grow by n bytes.
+func (b *Budget) allow(n int64) bool {
+	return b == nil || b.used.Load()+n <= b.Limit
+}
+
+// allowSoft is allow, but refuses once half of the budget is in use, so that
 // speculative grants never starve windows that are actually being filled.
-func (b *Budget) takeSoft(n int64) bool {
-	if b == nil {
-		return true
-	}
-	if b.used.Add(n) > b.Limit/2 {
-		b.used.Add(-n)
-		return false
-	}
-	return true
+func (b *Budget) allowSoft(n int64) bool {
+	return b == nil || b.used.Load()+n <= b.Limit/2
 }
 
-// Used reports the current growth in bytes.
+// Used reports the bytes received but not yet read by the applications.
 func (b *Budget) Used() int64 { return b.used.Load() }
 
 // Config of a session. Zero values get defaults.
@@ -175,7 +170,6 @@ type Session struct {
 
 	// session receive window (consumption by application)
 	rwin      uint32
-	sgrown    int64         // budget taken by the session window
 	learned   atomic.Uint32 // largest stream receive window that was actually needed (capped)
 	rconsumed uint32
 	repoch    time.Time
@@ -232,9 +226,8 @@ func NewSession(conn net.Conn, cfg Config) *Session {
 	} else {
 		s.nextID = 2
 	}
-	// The session window is not charged to the budget: what a session can
-	// buffer is already bounded by its streams' windows, which are charged.
-	// Charging both halved the windows of parallel downloads.
+	// The session window does not depend on the budget: it is only refilled by
+	// data the applications have read, so it bounds what one session can buffer.
 	if fw := cfg.FirstSessionWindow; fw > s.rwin && fw <= cfg.MaxSessionWindow {
 		inc := fw - s.rwin
 		s.rwin = fw
@@ -319,13 +312,9 @@ func (s *Session) closeWith(err error) {
 			sts = append(sts, st)
 		}
 		s.streams = map[uint32]*Stream{}
-		sg := s.sgrown
-		s.sgrown = 0
 		s.mu.Unlock()
-		s.cfg.Budget.give(sg)
 		for _, st := range sts {
 			st.abort(err)
-			st.releaseWindow()
 		}
 		s.wmu.Lock()
 		for _, q := range [][]wframe{s.hi, s.lo} {
@@ -409,7 +398,6 @@ func (s *Session) remove(id uint32) {
 	s.mu.Unlock()
 	if ok {
 		s.active.Add(-1)
-		st.releaseWindow()
 	}
 }
 

@@ -54,7 +54,6 @@ type Stream struct {
 	repoch    time.Time
 	rgranted  uint64 // total bytes the peer may send
 	rtotal    uint64 // total bytes received
-	grown     int64  // budget taken
 	remoteFin bool
 	// send side
 	credit     int64
@@ -205,6 +204,7 @@ func (st *Stream) push(buf *[]byte, n int) error {
 	st.gotData = true
 	st.pushChunkLocked(chunk{buf: buf, end: n})
 	st.rlen += n
+	st.sess.cfg.Budget.add(n)
 	st.mu.Unlock()
 	st.notifyRead()
 	return nil
@@ -225,8 +225,7 @@ func (st *Stream) afterReadLocked(n int) uint32 {
 		if st.rwin+grow > cfg.MaxStreamWindow {
 			grow = cfg.MaxStreamWindow - st.rwin
 		}
-		if cfg.Budget.take(int64(grow)) {
-			st.grown += int64(grow)
+		if cfg.Budget.allow(int64(grow)) {
 			st.rwin += grow
 			inc += grow
 			if l := min(st.rwin, maxLearnedWindow); l > st.sess.learned.Load() {
@@ -250,11 +249,10 @@ func (st *Stream) boostLocked() uint32 {
 	cfg := &st.sess.cfg
 	target := max(st.sess.learned.Load(), cfg.FirstStreamWindow)
 	target = min(target, cfg.MaxStreamWindow)
-	if target <= st.rwin || !cfg.Budget.takeSoft(int64(target-st.rwin)) {
+	if target <= st.rwin || !cfg.Budget.allowSoft(int64(target-st.rwin)) {
 		return 0
 	}
 	inc := target - st.rwin
-	st.grown += int64(inc)
 	st.rwin = target
 	st.rgranted += uint64(inc)
 	return inc
@@ -272,14 +270,6 @@ func (st *Stream) putSYN(b []byte, syn []byte) int {
 		n += frame.HeaderLen + 4
 	}
 	return n
-}
-
-func (st *Stream) releaseWindow() {
-	st.mu.Lock()
-	g := st.grown
-	st.grown = 0
-	st.mu.Unlock()
-	st.sess.cfg.Budget.give(g)
 }
 
 func (st *Stream) waitRead() error {
@@ -318,6 +308,7 @@ func (st *Stream) Read(p []byte) (int, error) {
 				}
 			}
 			st.rlen -= n
+			st.sess.cfg.Budget.add(-n)
 			inc := st.afterReadLocked(n)
 			st.mu.Unlock()
 			st.sess.consumed(n)
@@ -358,6 +349,7 @@ func (st *Stream) WriteTo(w io.Writer) (int64, error) {
 			st.mu.Unlock()
 			k, err := w.Write((*c.buf)[c.off:c.end])
 			pool.Put(c.buf)
+			st.sess.cfg.Budget.add(-n)
 			total += int64(k)
 			if err != nil {
 				st.sess.consumed(n)
@@ -810,6 +802,7 @@ func (st *Stream) drop(err error) {
 		pool.Put(c.buf)
 	}
 	if n > 0 {
+		st.sess.cfg.Budget.add(-n)
 		st.sess.consumed(n)
 	}
 	st.notifyRead()

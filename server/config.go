@@ -113,7 +113,7 @@ type Limits struct {
 	MaxSessionsPerUser   int `json:"max_sessions_per_user,omitempty"`   // default 0 (unlimited, bounded by MaxSessions)
 	MaxStreamsPerSession int `json:"max_streams_per_session,omitempty"` // default 256
 	MaxFallbacks         int `json:"max_fallbacks,omitempty"`           // concurrent fallback relays, default 256
-	MemoryMB             int `json:"memory_mb,omitempty"`               // flow-control growth budget, default 256
+	MemoryMB             int `json:"memory_mb,omitempty"`               // receive buffer budget; windows stop growing when it is in use, default 256
 	MaxUDPMbps           int `json:"max_udp_mbps,omitempty"`            // cap on the Brutal send rate a client may request; 0 = no cap
 }
 

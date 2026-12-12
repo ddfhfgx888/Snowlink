@@ -65,7 +65,7 @@ snowlink-server selfsign -name example.com -dir /etc/snowlink        # 生成自
 | `outbound.allow_private` | 允许代理到内网/回环/CGNAT/NAT64 地址 | false（防止被当跳板打内网） |
 | `outbound.block_ports` / `block_domains` / `block_cidrs` | 出站 ACL 拦截规则（端口列表、域名后缀、IP CIDR） | 空 |
 | `limits.max_sessions` / `max_sessions_per_user` / `max_fallbacks` | 全局 / 单用户并发会话上限（TCP+QUIC 统一生效，超限连接走伪装回落）与并发回落上限 | 512 / 0 / 256 |
-| `limits.memory_mb` | 流控窗口自动增长的总预算 | 256 |
+| `limits.memory_mb` | 接收缓冲（已收到、应用还没读走的数据）的总预算；用满后流控窗口不再增长 | 256 |
 | `limits.max_udp_mbps` | 客户端可请求的 Brutal 发送速率上限（对应 HY2 服务端的带宽上限） | 0 = 不限 |
 | `padding` / `inner_tls_pad` / `pad_targets` | 握手期填充 / 内层 TLS 握手填充 / 自定义下发填充区间（经 `Settings` TLV 协商） | true / true / 默认 |
 | `congestion` | 面向客户端的 TCP 拥塞控制 | `bbr` |

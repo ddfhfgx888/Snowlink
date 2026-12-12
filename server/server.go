@@ -451,7 +451,7 @@ type Stats struct {
 	AuthFails  int64                `json:"auth_fails"`
 	BytesUp    uint64               `json:"bytes_up"`
 	BytesDown  uint64               `json:"bytes_down"`
-	WindowUsed int64                `json:"window_growth_bytes"`
+	WindowUsed int64                `json:"window_growth_bytes"` // received, not yet read by the target side (name kept for compatibility)
 	Users      map[string]UserStats `json:"users,omitempty"`
 }
 
