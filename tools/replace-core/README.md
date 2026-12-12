@@ -35,6 +35,9 @@
 - **Windows**：双击 `replace-core-oneclick.cmd` → 同意管理员提示 → 换完后粘贴订阅链接或 `snowlink://` 链接回车。
 - **macOS**：双击 `replace-core-macos.command`（第一次可能要右键 → 打开）。
 - **OpenWrt**：`sh replace-core-linux.sh --import 'snowlink://...'`
+- **OpenWrt 的 OpenClash，从 Windows 电脑操作**：双击 `replace-openclash-from-windows.cmd`，选 1 在线更新，或把下载好的 `mihomo-linux-*` 拖到图标上。
+  默认连接 `root@192.168.1.1:22`，运行时询问 SSH 密码。地址不同时改脚本开头的 `$RouterHost`，或设置环境变量 `SNOWLINK_ROUTER`、`SNOWLINK_ROUTER_PORT`。
+  需要 Windows 自带的 OpenSSH 客户端。也支持命令行参数 `status`、`check`、`replace`、`restore`。
 
 ## 导入是怎么做的
 
@@ -85,4 +88,5 @@ sh replace-core-linux.sh --mode openclash|clash-verge|mihomo|sing-box|xray [--ta
 - Windows（PowerShell 5.1 和 7）：在模拟的 v2rayN 目录上测过替换、重复运行跳过、旧 `.bak` 识别、还原；本地一次性服务（错误 token 返回 404）测过；生成的 YAML 用 snowlink mihomo `-t` 校验通过。
 - Linux：在 Ubuntu（dash）上测过替换/还原/xray 模式/SHA256 不符时中止/导入生成 YAML（含中文、引号、重名节点）、python 一次性服务。
 - macOS：只在 Linux 上用桩命令（uname/codesign/open）模拟跑过替换/跳过/还原/导入流程，**没在真 Mac 上跑过**。
+- `replace-openclash-from-windows.cmd`：对着模拟路由器（Ubuntu + 替身 uci 和 init.d 脚本）测过查看状态、替换、新内核起不来时自动回滚、重复运行跳过；**没测过**还原菜单、手动输入密码，也没在真实路由器上跑过这一版。
 - **没测过**：真实 Clash Verge Rev / Mihomo Party 通过深链导入（热启动路径）、Clash Verge Rev 服务模式重装、OpenClash 的 UCI 订阅流程、busybox ash、Mihomo/Clash Party 的实际安装路径。
