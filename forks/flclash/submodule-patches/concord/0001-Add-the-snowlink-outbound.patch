@@ -9,33 +9,36 @@ Sockets, name lookups and log lines go through Concord like a Tailscale node's.
 
 snowlink:// links convert to a node that keeps the link whole in uri, and back.
 ---
- Cargo.lock                                |   1 +
- crates/common/src/outbound.rs             |   5 +-
- crates/config/src/proxy/parse.rs          |   3 +
- crates/config/src/proxy/parse/snowlink.rs | 179 ++++++++
- crates/config/src/proxy/types.rs          |  15 +
- crates/config/src/share_link/decode.rs    |   1 +
- crates/config/src/share_link/encode.rs    |  28 ++
- crates/config/src/share_link/mod.rs       |   2 +
- crates/config/src/share_link/plain_url.rs |  32 ++
- crates/config/src/share_link/tests.rs     |  26 ++
- crates/proxy/Cargo.toml                   |   1 +
- crates/proxy/src/build.rs                 |   1 +
- crates/proxy/src/capabilities.rs          |   1 +
- crates/proxy/src/lib.rs                   |   1 +
- crates/proxy/src/snowlink.rs              | 312 ++++++++++++++
- crates/tsnet/go/go.mod                    |   9 +
- crates/tsnet/go/go.sum                    |  22 +-
- crates/tsnet/go/snowlink.go               | 385 +++++++++++++++++
- crates/tsnet/go/snowlink.h                |  63 +++
- crates/tsnet/go/snowlink_config.go        | 152 +++++++
- crates/tsnet/go/snowlink_conn.go          | 466 ++++++++++++++++++++
- crates/tsnet/go/snowlink_test.go          | 230 ++++++++++
- crates/tsnet/src/lib.rs                   |   1 +
- crates/tsnet/src/snowlink.rs              | 499 ++++++++++++++++++++++
- schema/config-schema.json                 |   3 +-
- xtask/src/layers.rs                       |   1 +
- 26 files changed, 2429 insertions(+), 10 deletions(-)
+ .agents/reference-choices/tunables/proxy.md |   1 +
+ .agents/reference-choices/wire.md           |   2 +
+ Cargo.lock                                  |   1 +
+ crates/common/src/outbound.rs               |   5 +-
+ crates/config/src/proxy/parse.rs            |   3 +
+ crates/config/src/proxy/parse/snowlink.rs   | 179 +++++++
+ crates/config/src/proxy/types.rs            |  15 +
+ crates/config/src/share_link/decode.rs      |   1 +
+ crates/config/src/share_link/encode.rs      |  28 ++
+ crates/config/src/share_link/mod.rs         |   2 +
+ crates/config/src/share_link/plain_url.rs   |  32 ++
+ crates/config/src/share_link/tests.rs       |  26 +
+ crates/proxy/Cargo.toml                     |   1 +
+ crates/proxy/src/build.rs                   |   1 +
+ crates/proxy/src/capabilities.rs            |   1 +
+ crates/proxy/src/lib.rs                     |   1 +
+ crates/proxy/src/snowlink.rs                | 314 ++++++++++++
+ crates/tsnet/go/go.mod                      |   9 +
+ crates/tsnet/go/go.sum                      |  22 +-
+ crates/tsnet/go/snowlink.go                 | 385 +++++++++++++++
+ crates/tsnet/go/snowlink.h                  |  63 +++
+ crates/tsnet/go/snowlink_config.go          | 152 ++++++
+ crates/tsnet/go/snowlink_conn.go            | 466 ++++++++++++++++++
+ crates/tsnet/go/snowlink_test.go            | 230 +++++++++
+ crates/tsnet/src/lib.rs                     |   1 +
+ crates/tsnet/src/snowlink.rs                | 510 ++++++++++++++++++++
+ fuzz/Cargo.lock                             |  36 ++
+ schema/config-schema.json                   |   3 +-
+ xtask/src/layers.rs                         |   1 +
+ 29 files changed, 2481 insertions(+), 10 deletions(-)
  create mode 100644 crates/config/src/proxy/parse/snowlink.rs
  create mode 100644 crates/proxy/src/snowlink.rs
  create mode 100644 crates/tsnet/go/snowlink.go
@@ -45,6 +48,28 @@ snowlink:// links convert to a node that keeps the link whole in uri, and back.
  create mode 100644 crates/tsnet/go/snowlink_test.go
  create mode 100644 crates/tsnet/src/snowlink.rs
 
+diff --git a/.agents/reference-choices/tunables/proxy.md b/.agents/reference-choices/tunables/proxy.md
+index 33d0a93c..a06e7af6 100644
+--- a/.agents/reference-choices/tunables/proxy.md
++++ b/.agents/reference-choices/tunables/proxy.md
+@@ -220,3 +220,4 @@
+ | `proxy::wireguard::tunnel::IDLE_TICK` | 90 s | C | A tunnel is retired after two quiet ticks, idle at least 180 s = wireguard-go RejectAfterTime (`device/constants.go:22`): past that, reusing the tunnel needs a new handshake anyway, so retiring sooner only adds handshakes. sing-box keeps the device up (`transport/wireguard/endpoint.go:279-285`). |
+ | `proxy::link::xhttp_quic::IDLE_TIMEOUT` | 300 s | B | mihomo Alpha `3c0d10a5` `transport/xhttp/client.go:27,171` ConnIdleTimeout. |
+ | `proxy::link::xhttp_quic::KEEP_ALIVE` | 10 s | B | mihomo Alpha `3c0d10a5` `transport/xhttp/client.go:30,160-166` QuicgoH3KeepAlivePeriod; disabled for negative input, positive input capped at local idle/2; metacubex/quic-go `2548683b76f4` `connection.go:2432-2436` instead uses negotiated idle/2 (Quinn exposes neither a getter nor a post-connect keepalive setter). |
++| `proxy::snowlink::LOOKUP_TIMEOUT` | 5 s | B | How long the snowlink client waits for one name of its own server; its lookup callback blocks a Go thread, so it needs a bound. Same as mihomo's `DefaultDNSTimeout` = 5 s (`component/resolver/resolver.go:38`). |
+diff --git a/.agents/reference-choices/wire.md b/.agents/reference-choices/wire.md
+index 37e1ce29..10c45bd8 100644
+--- a/.agents/reference-choices/wire.md
++++ b/.agents/reference-choices/wire.md
+@@ -208,6 +208,8 @@ tunables. `module::*` covers every constant in that module and its submodules th
+ | `tsnet::EVENT_STATE`, `tsnet::EVENT_LOGIN`, `tsnet::EVENT_ADDRS`, `tsnet::EVENT_LOG`, `tsnet::EVENT_ERROR`, `tsnet::EVENT_DEBUG`, `tsnet::EVENT_FAILED`, `tsnet::EVENT_NETMAP` | Event kinds the Go library reports, CTS_EVENT_* 1–8 (`crates/tsnet/go/cts.h:127-139`) |
+ | `tsnet::IO_AGAIN`, `tsnet::IO_FAILED`, `tsnet::IO_CLOSED`, `tsnet::IO_READ`, `tsnet::IO_WRITE` | Results of the library's connection calls and the directions `cts_conn_ready` wakes, CTS_IO_* (`crates/tsnet/go/cts.h:142-153`) |
+ | `tsnet::CONN_DATAGRAM`, `tsnet::CONN_TAILNET` | Flags of the library's `conn_open`, CTS_CONN_* (`crates/tsnet/go/cts.h:146-147`) |
++| `tsnet::snowlink::ABI_VERSION`, `tsnet::snowlink::AGAIN`, `tsnet::snowlink::READ`, `tsnet::snowlink::WRITE`, `tsnet::snowlink::STREAM`, `tsnet::snowlink::DATAGRAM` | The snowlink calls of the same library, CSL_* (`crates/tsnet/go/snowlink.h`) |
++| `tsnet::snowlink::MAX_ADDRESS` | "host:port" with a 255-byte name (RFC 1035 §2.3.4), brackets, a colon and five digits |
+ | `common::mesh::PEERAPI_PORT` | `tsnet::PEERAPI_PORT`, which `crates/mesh` asserts it equals, for the layers that do not depend on `tsnet` |
+ | `proxy::stack::inbound::TAG` | The top bit of a netstack accept tag, marking a connection admitted by a port table; an identifier, not a tunable |
+ | `tsnet::PEERAPI_PORT` | The port `tsnet`'s fake PeerAPI listener advertises, CTS_PEERAPI_PORT (`crates/tsnet/go/cts.h:150`; `tailscale v1.106.3-sing-box-1.15-mod.1` `ipn/ipnlocal/peerapi.go` `newFakePeerAPIListener`) |
 diff --git a/Cargo.lock b/Cargo.lock
 index 63e453a0..7e01787d 100644
 --- a/Cargo.lock
@@ -541,10 +566,10 @@ index 76fb20c0..c5e7a4e2 100644
  mod ssh;
 diff --git a/crates/proxy/src/snowlink.rs b/crates/proxy/src/snowlink.rs
 new file mode 100644
-index 00000000..6615b0f2
+index 00000000..2ba583f2
 --- /dev/null
 +++ b/crates/proxy/src/snowlink.rs
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,314 @@
 +//! The `snowlink` outbound. The protocol's own client runs in the Go library beside the Tailscale
 +//! node (`concord-tsnet`); here are its sockets and name lookups, its streams and its lifetime.
 +
@@ -681,7 +706,9 @@ index 00000000..6615b0f2
 +        let start = || async {
 +            let host = Arc::new(self.sockets(self.underlay.env().unwrap_or(cx.env)));
 +            let config = self.config.clone();
-+            let started = tokio::task::spawn_blocking(move || Client::start(&config, host));
++            let started = self
++                .tasks
++                .spawn_blocking(move || Client::start(&config, host));
 +            let client = started.await.map_err(io::Error::other)??;
 +            io::Result::Ok(Arc::new(Running(Some(Arc::new(client)))))
 +        };
@@ -2290,10 +2317,10 @@ index 9536b5c6..a448a666 100644
  
 diff --git a/crates/tsnet/src/snowlink.rs b/crates/tsnet/src/snowlink.rs
 new file mode 100644
-index 00000000..8542b8c2
+index 00000000..6e51d8f0
 --- /dev/null
 +++ b/crates/tsnet/src/snowlink.rs
-@@ -0,0 +1,499 @@
+@@ -0,0 +1,510 @@
 +//! The snowlink client, which runs in the same Go library as the Tailscale node (`go/snowlink.go`)
 +//! so that one Go runtime serves both. No call here waits: one that cannot go on yet keeps the
 +//! caller's waker, and the library's `ready` callback wakes it.
@@ -2311,7 +2338,7 @@ index 00000000..8542b8c2
 +use concord_common::sync::lock;
 +use concord_common::waiters::{Ticket, Waiters};
 +
-+use crate::{LIBRARY_NAME, Library, bytes_mut, guarded, text};
++use crate::{LIBRARY_NAME, Library, LoadError, bytes_mut, guarded, text};
 +
 +const ABI_VERSION: i32 = 1;
 +const AGAIN: i64 = -1;
@@ -2367,28 +2394,41 @@ index 00000000..8542b8c2
 +    stop: unsafe extern "C" fn(i64),
 +}
 +
-+static API: OnceLock<Result<Api, String>> = OnceLock::new();
++/// Why the library gave no snowlink client; every later use gets the same answer.
++#[derive(Debug, thiserror::Error)]
++enum BindError {
++    #[error("snowlink: {0}")]
++    Load(&'static LoadError),
++    #[error("snowlink: no library is loaded")]
++    Absent,
++    #[error("snowlink: {LIBRARY_NAME} lacks {name}: {source}")]
++    Symbol {
++        name: &'static str,
++        source: libloading::Error,
++    },
++    #[error("snowlink: {LIBRARY_NAME} speaks ABI {0}, this Concord needs {ABI_VERSION}")]
++    Abi(i32),
++}
++
++static API: OnceLock<Result<Api, BindError>> = OnceLock::new();
 +
 +impl Api {
 +    /// Loads the library on first use, which blocks.
 +    fn get() -> io::Result<&'static Api> {
 +        API.get_or_init(Api::bind)
 +            .as_ref()
-+            .map_err(|why| io::Error::new(io::ErrorKind::Unsupported, why.as_str()))
++            .map_err(|why| io::Error::new(io::ErrorKind::Unsupported, why.to_string()))
 +    }
 +
-+    fn bind() -> Result<Api, String> {
-+        let library = Library::get().map_err(|err| format!("snowlink: {err}"))?;
-+        let lib = library
-+            ._lib
-+            .as_ref()
-+            .ok_or("snowlink: no library is loaded")?;
-+        let find = |name: &'static str| -> Result<*const c_void, String> {
++    fn bind() -> Result<Api, BindError> {
++        let library = Library::get().map_err(BindError::Load)?;
++        let lib = library._lib.as_ref().ok_or(BindError::Absent)?;
++        let find = |name: &'static str| -> Result<*const c_void, BindError> {
 +            // SAFETY: only the address is taken here; each use below gives it the signature
 +            // `go/snowlink.go` exports it with.
 +            unsafe { lib.get::<*const c_void>(name.as_bytes()) }
 +                .map(|found| *found)
-+                .map_err(|err| format!("snowlink: {LIBRARY_NAME} lacks {name}: {err}"))
++                .map_err(|source| BindError::Symbol { name, source })
 +        };
 +        let version = find("csl_abi_version")?;
 +        // SAFETY: takes nothing and returns a constant.
@@ -2396,9 +2436,7 @@ index 00000000..8542b8c2
 +            std::mem::transmute::<*const c_void, unsafe extern "C" fn() -> i32>(version)()
 +        };
 +        if found != ABI_VERSION {
-+            return Err(format!(
-+                "snowlink: {LIBRARY_NAME} speaks ABI {found}, this Concord needs {ABI_VERSION}"
-+            ));
++            return Err(BindError::Abi(found));
 +        }
 +        let start = find("csl_start")?;
 +        let open = find("csl_open")?;
@@ -2793,6 +2831,74 @@ index 00000000..8542b8c2
 +        }
 +    });
 +}
+diff --git a/fuzz/Cargo.lock b/fuzz/Cargo.lock
+index 568de3c4..bb58fc32 100644
+--- a/fuzz/Cargo.lock
++++ b/fuzz/Cargo.lock
+@@ -907,6 +907,7 @@ dependencies = [
+  "concord-quic",
+  "concord-tls",
+  "concord-transport",
++ "concord-tsnet",
+  "crc32fast",
+  "flate2",
+  "futures-util",
+@@ -1041,6 +1042,22 @@ dependencies = [
+  "tracing",
+ ]
+ 
++[[package]]
++name = "concord-tsnet"
++version = "0.1.0"
++dependencies = [
++ "concord-common",
++ "concord-dylib",
++ "concord-platform",
++ "libc",
++ "libloading 0.9.1",
++ "rustix",
++ "serde_json",
++ "sha2",
++ "thiserror 2.0.21",
++ "tracing",
++]
++
+ [[package]]
+ name = "concord-tunnel"
+ version = "0.1.0"
+@@ -2465,6 +2482,12 @@ dependencies = [
+  "windows-link",
+ ]
+ 
++[[package]]
++name = "linux-raw-sys"
++version = "0.12.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
++
+ [[package]]
+ name = "litemap"
+ version = "0.8.3"
+@@ -3380,6 +3403,19 @@ dependencies = [
+  "nom 7.1.3",
+ ]
+ 
++[[package]]
++name = "rustix"
++version = "1.1.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
++dependencies = [
++ "bitflags",
++ "errno",
++ "libc",
++ "linux-raw-sys",
++ "windows-sys 0.61.2",
++]
++
+ [[package]]
+ name = "rustls"
+ version = "0.23.46"
 diff --git a/schema/config-schema.json b/schema/config-schema.json
 index 0e3011ed..d0ffdcd7 100644
 --- a/schema/config-schema.json

@@ -34,11 +34,16 @@ if ! echo "$sum  $bundle" | sha256sum -c - >/dev/null 2>&1; then
   echo "$sum  $bundle" | sha256sum -c -
 fi
 
-# The patches point snowlink.local at the repo root relative to crates/tsnet/go; SNOWLINK_ROOT
-# builds against another checkout of the snowlink core instead.
-if [ -n "${SNOWLINK_ROOT:-}" ]; then
-  (cd "$tsnet" && GOTOOLCHAIN=local go mod edit -replace=snowlink.local="$SNOWLINK_ROOT")
-fi
+# The patches point snowlink.local at the repo root, but Concord's release build (xtask dist) refuses
+# a source directory outside its workspace. Build from a copy of the packages the core needs;
+# SNOWLINK_ROOT takes them from another checkout.
+root="${SNOWLINK_ROOT:-$here/../..}"
+copy="$src/concord/crates/tsnet/snowlink"
+rm -rf "$copy"
+mkdir -p "$copy"
+cp -R "$root/go.mod" "$root/go.sum" "$root/api" "$root/core" "$copy/"
+find "$copy" -name '*_test.go' -exec rm -f {} +
+(cd "$tsnet" && GOTOOLCHAIN=local go mod edit -replace=snowlink.local=../snowlink)
 # A core without its Go library has no snowlink outbound: fail instead of shipping one.
 export CONCORD_TSNET_REQUIRED=1
 
