@@ -8,7 +8,7 @@ SRC=$(cd "$(dirname "$0")/src" && pwd)
 NDK_HOME="${NDK_HOME:-${ANDROID_NDK_HOME:-}}" bash "$SRC/compile-hevtun.sh"
 mkdir -p "$SRC/V2rayNG/app/libs"
 cp -r "$SRC/libs/." "$SRC/V2rayNG/app/libs/"
-for abi in arm64-v8a armeabi-v7a x86_64; do
+for abi in arm64-v8a armeabi-v7a x86_64 x86; do
   for lib in libhev-socks5-tunnel.so libhevsockstun.so; do
     [ -s "$SRC/V2rayNG/app/libs/$abi/$lib" ] || { echo "missing $abi/$lib" >&2; exit 1; }
   done

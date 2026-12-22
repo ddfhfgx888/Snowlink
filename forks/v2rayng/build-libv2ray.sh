@@ -30,7 +30,7 @@ gomobile init
 
 mkdir -p "$(dirname "$OUT_AAR")"
 CGO_LDFLAGS="-Wl,-z,max-page-size=16384" gomobile bind -v -androidapi 21 \
-  -target="${GOMOBILE_TARGETS:-android/arm64,android/arm,android/amd64}" \
+  -target="${GOMOBILE_TARGETS:-android/arm64,android/arm,android/amd64,android/386}" \
   -ldflags="-s -w -buildid= -checklinkname=0" \
   -o "$OUT_AAR" .
 echo "Built $OUT_AAR"
