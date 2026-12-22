@@ -1,5 +1,26 @@
 # CHANGELOG
 
+## 未发布（所有定制版跟到最新上游）
+
+协议没有变化。各定制版重新移植到 2026-12-22 时的上游最新代码，并链接了下面“代码复审修复”一节的 snowlink 内核。
+
+| 定制版 | 原来 | 现在 | 上游值得知道的变化 |
+|---|---|---|---|
+| mihomo | 1.19.34 | 1.19.35 | 以修复为主 |
+| Xray（snowxray） | 11-11 主线 | 12-22 主线 | 删除 `features` 包和旧的 `vnext`/`servers` 嵌套写法；旧的 `mux` 字段不再生效，改用 `settings.multiplex`；需要 Go 1.27 |
+| sing-box（snowbox） | 11-14 测试版 | 1.15.0-beta.4 | 新增 SSTP、IKEv2、MASQUE；TUN 的 `stack` 选项弃用 |
+| v2rayN | 11-14 主线 | 8.0.6 | Windows 界面工程改名 `v2rayN.Windows` |
+| v2rayNG | 11-28 主线 | 2.4.7 | 新的电视界面；构建需要 JDK 21、NDK 30 |
+| Clash Verge Rev | 11-14 开发版 | 2.6.1 开发版 | 不再内置 Mihomo Alpha；Tailscale 分流 |
+| FlClash | 0.9.5 | 0.9.7 | **内核从 mihomo 换成 Rust 写的 Concord** |
+| OpenClash | 0.48.002 | 0.48.002 | 上游没有新版本 |
+
+- **FlClash 的 snowlink 出站重写**：Concord 不能再用 mihomo 补丁。snowlink 客户端编进 Concord 本来就带的 Go 动态库，不增加新的运行时和文件；TCP、UDP、分享链接、节点编辑都支持。
+- **修复 v2rayNG 安装包缺少 HEV 隧道库**：之前的 APK 没有打包 `libhev-socks5-tunnel.so` 和 `libhevsockstun.so`，而应用默认使用它们建立 VPN。现在 CI 会编译并检查每个 APK 里都有。32 位 x86 的 APK 原来连 Xray 核心库也没有，一并补上。
+- **Clash Verge 去掉 Mihomo Alpha 选项**：上游改为切换时现场下载官方内核，会丢掉 snowlink。
+- v2rayN 里给 Xray 节点设置的旧式“多路复用”在新 Xray 上不起作用，只会有一条警告；snowlink 自带多路复用，不受影响。
+- 修复 Windows 版 FlClash 的自动构建（上游 Flutter 安装脚本依赖的 `unzip` 已从 Git for Windows 移除）。
+
 ## v0.2.1（修复客户端跑久后下载变慢）
 
 - **修复客户端运行一段时间后下行变慢**（`core/mux`，自 `835da7b` 起就有）：流控预算原来按“已发放的窗口”记账，空闲的长连接会一直占着额度；额度用完后，新下载停在 256 KiB 初始窗口（130 ms 延迟下每条约 15 Mbit/s）。现在只按实际缓冲、应用还没读走的数据记账。真实链路 8 并发、带 48 条空闲连接：修复前 105–119 Mbit/s，修复后 735–814 Mbit/s，与刚启动的客户端（704–787）一致。修复在客户端一侧生效，需要更新客户端内核。
