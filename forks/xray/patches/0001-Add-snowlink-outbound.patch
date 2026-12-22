@@ -1,51 +1,75 @@
-From 6c83d2a4f9a7cac766db7e7cbf77747764e90c28 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: snowlink <snowlink@localhost>
 Date: Sat, 28 Nov 2026 06:38:32 +0000
 Subject: [PATCH] Add snowlink outbound
 
 ---
+ core/creators.go              |   2 +
  go.mod                        |  12 +
  go.sum                        |  32 +++
  infra/conf/snowlink.go        |  24 ++
  infra/conf/xray.go            |   1 +
- main/distro/all/all.go        |   1 +
- proxy/snowlink/client.go      | 446 ++++++++++++++++++++++++++++++++++
+ proxy/snowlink/client.go      | 436 ++++++++++++++++++++++++++++++++++
  proxy/snowlink/client_test.go | 168 +++++++++++++
  proxy/snowlink/config.go      | 115 +++++++++
- 8 files changed, 799 insertions(+)
+ 8 files changed, 790 insertions(+)
  create mode 100644 infra/conf/snowlink.go
  create mode 100644 proxy/snowlink/client.go
  create mode 100644 proxy/snowlink/client_test.go
  create mode 100644 proxy/snowlink/config.go
 
+diff --git a/core/creators.go b/core/creators.go
+index 8f66fe9..7beec85 100644
+--- a/core/creators.go
++++ b/core/creators.go
+@@ -21,6 +21,7 @@ import (
+ 	"github.com/xtls/xray-core/proxy/masque"
+ 	"github.com/xtls/xray-core/proxy/shadowsocks"
+ 	"github.com/xtls/xray-core/proxy/shadowsocks_2022"
++	"github.com/xtls/xray-core/proxy/snowlink"
+ 	"github.com/xtls/xray-core/proxy/socks"
+ 	"github.com/xtls/xray-core/proxy/trojan"
+ 	"github.com/xtls/xray-core/proxy/tun"
+@@ -77,6 +78,7 @@ var ProxyOutbounds = map[string]ProxyOutboundCreator{
+ 	serial.GetMessageType((*masque.ClientConfig)(nil)):           outboundCreator(masque.NewClient),
+ 	serial.GetMessageType((*shadowsocks.ClientConfig)(nil)):      outboundCreator(shadowsocks.NewClient),
+ 	serial.GetMessageType((*shadowsocks_2022.ClientConfig)(nil)): outboundCreator(shadowsocks_2022.NewClient),
++	serial.GetMessageType((*snowlink.ClientConfig)(nil)):         outboundCreator(snowlink.New),
+ 	serial.GetMessageType((*socks.ClientConfig)(nil)):            outboundCreator(socks.NewClient),
+ 	serial.GetMessageType((*trojan.ClientConfig)(nil)):           outboundCreator(trojan.NewClient),
+ 	serial.GetMessageType((*vlessoutbound.Config)(nil)):          outboundCreator(vlessoutbound.New),
 diff --git a/go.mod b/go.mod
-index a944589..ff2b779 100644
+index 5b3f1e5..edb94df 100644
 --- a/go.mod
 +++ b/go.mod
-@@ -38,16 +38,22 @@ require (
+@@ -38,10 +38,13 @@ require (
  	layeh.com/gopher-luar v1.0.11
- 	lukechampine.com/blake3 v1.4.1
+ 	lukechampine.com/blake3 v1.5.3
  	mvdan.cc/gofumpt v0.12.0
 +	snowlink.local v0.0.0
  )
  
  require (
+ 	github.com/bitfield/gotestdox v0.2.2 // indirect
 +	github.com/caddyserver/certmagic v0.25.6 // indirect
 +	github.com/caddyserver/zerossl v0.1.6 // indirect
- 	github.com/google/gopacket v1.1.19 // indirect
- 	github.com/huin/goupnp v1.2.0 // indirect
- 	github.com/jackpal/go-nat-pmp v1.0.2 // indirect
+ 	github.com/dnephin/pflag v1.0.7 // indirect
+ 	github.com/fatih/color v1.18.0 // indirect
+ 	github.com/fsnotify/fsnotify v1.9.0 // indirect
+@@ -52,9 +55,12 @@ require (
  	github.com/juju/ratelimit v1.0.2 // indirect
- 	github.com/klauspost/compress v1.20.1 // indirect
+ 	github.com/klauspost/compress v1.20.4 // indirect
  	github.com/koron/go-ssdp v0.0.4 // indirect
 +	github.com/libdns/cloudflare v0.2.2 // indirect
 +	github.com/libdns/libdns v1.1.1 // indirect
  	github.com/libp2p/go-netroute v0.2.1 // indirect
+ 	github.com/mattn/go-colorable v0.1.13 // indirect
+ 	github.com/mattn/go-isatty v0.0.20 // indirect
 +	github.com/mholt/acmez/v3 v3.1.7 // indirect
  	github.com/molecule-man/go-brrr v1.2.0 // indirect
  	github.com/pion/dtls/v3 v3.1.5 // indirect
  	github.com/pion/logging v0.2.4 // indirect
-@@ -55,6 +61,10 @@ require (
+@@ -62,6 +68,10 @@ require (
  	github.com/quic-go/qpack v0.6.0 // indirect
  	github.com/vishvananda/netns v0.0.5 // indirect
  	github.com/wlynxg/anet v0.0.5 // indirect
@@ -54,23 +78,25 @@ index a944589..ff2b779 100644
 +	go.uber.org/zap v1.28.0 // indirect
 +	go.uber.org/zap/exp v0.3.0 // indirect
  	go.yaml.in/yaml/v3 v3.0.5 // indirect
- 	golang.org/x/text v0.43.0 // indirect
- 	golang.org/x/tools v0.51.0 // indirect
-@@ -68,3 +78,5 @@ tool (
- 	google.golang.org/grpc/cmd/protoc-gen-go-grpc
+ 	golang.org/x/mod v0.43.0 // indirect
+ 	golang.org/x/term v0.49.0 // indirect
+@@ -79,3 +89,5 @@ tool (
  	google.golang.org/protobuf/cmd/protoc-gen-go
+ 	gotest.tools/gotestsum
  )
 +
 +replace snowlink.local => ../../..
 diff --git a/go.sum b/go.sum
-index dbc096b..b94c964 100644
+index 620dffa..c6d9b2c 100644
 --- a/go.sum
 +++ b/go.sum
-@@ -1,12 +1,20 @@
+@@ -1,9 +1,15 @@
 +code.pfad.fr/check v1.1.0 h1:GWvjdzhSEgHvEHe2uJujDcpmZoySKuHQNrZMfzfO0bE=
 +code.pfad.fr/check v1.1.0/go.mod h1:NiUH13DtYsb7xp5wll0U4SXx7KhXQVCtRgdC96IPfoM=
- github.com/apernet/quic-go v0.63.1-0.20261004180939-a10df75c260c h1:cxK8qTA0YCsj68A7zLYDCfPgMTOyt3ePkHh+oXEmYU0=
- github.com/apernet/quic-go v0.63.1-0.20261004180939-a10df75c260c/go.mod h1:J7UZVOMF2M1LiE3iiUZWPuy8YCPAcLJOwVURrfJCvc0=
+ github.com/apernet/quic-go v0.65.1-0.20261109005002-2895f039137a h1:uCIlOCbXUtBkFk47HxIkQieCkV+zKv5VCDawLtj3Pkc=
+ github.com/apernet/quic-go v0.65.1-0.20261109005002-2895f039137a/go.mod h1:J7UZVOMF2M1LiE3iiUZWPuy8YCPAcLJOwVURrfJCvc0=
+ github.com/bitfield/gotestdox v0.2.2 h1:x6RcPAbBbErKLnapz1QeAlf3ospg8efBsedU93CDsnE=
+ github.com/bitfield/gotestdox v0.2.2/go.mod h1:D+gwtS0urjBrzguAkTM2wodsTQYFHdpx8eqRJ3N+9pY=
  github.com/bufbuild/protocompile v0.14.1 h1:iA73zAf/fyljNjQKwYzUHD6AD4R8KMasmwa/FBatYVw=
  github.com/bufbuild/protocompile v0.14.1/go.mod h1:ppVdAIhbr2H8asPk6k4pY7t9zB1OU5DoEw9xY/FUi1c=
 +github.com/caddyserver/certmagic v0.25.6 h1:vHMtFSLKTa6kuZz6w0SnRMpQ388tSkww8ye355BgAM4=
@@ -80,14 +106,16 @@ index dbc096b..b94c964 100644
  github.com/chzyer/logex v1.1.10/go.mod h1:+Ywpsq7O8HXn0nuIou7OrIPyXbp3wmkHB+jjWRnGsAI=
  github.com/chzyer/readline v0.0.0-20180603132655-2972be24d48e/go.mod h1:nSuG5e5PlCu98SY8svDHJxuZscDgtXS6KTTbou5AhLI=
  github.com/chzyer/test v0.0.0-20180213035817-a1ea475d72b1/go.mod h1:Q3SI9o4m/ZMnBNeIyt5eFwwo7qiLfzFZmjNmxjkiQlU=
+@@ -15,6 +21,8 @@ github.com/fsnotify/fsnotify v1.9.0 h1:2Ml+OJNzbYCTzsxtv8vKSFD9PbJjmhYF14k/jKC7S
+ github.com/fsnotify/fsnotify v1.9.0/go.mod h1:8jBTzvmWwFyi3Pb8djgCCO5IBqzKJ/Jwo8TRcHyHii0=
  github.com/ghodss/yaml v1.0.1-0.20220118164431-d8423dcdf344 h1:Arcl6UOIS/kgO2nW3A65HN+7CMjSDP/gofXL4CZt1V4=
  github.com/ghodss/yaml v1.0.1-0.20220118164431-d8423dcdf344/go.mod h1:GIjDIg/heH5DOkXY3YJ/wNhfHsQHoXGjl8G8amsYQ1I=
-+github.com/go-jose/go-jose/v4 v4.1.4 h1:moDMcTHmvE6Groj34emNPLs/qtYXRVcd6S7NHbHz3kA=
-+github.com/go-jose/go-jose/v4 v4.1.4/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
++github.com/go-jose/go-jose/v4 v4.1.5 h1:RjgjO2LOtWOJKUC5wpwY9LR3B3vwVAz6JS2YHfYU6eA=
++github.com/go-jose/go-jose/v4 v4.1.5/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
  github.com/go-quicktest/qt v1.102.0 h1:HSQxCeh5YZH3EL3W39ixjtyaEhcWSXQHtHnMBzSs474=
  github.com/go-quicktest/qt v1.102.0/go.mod h1:p4lGIVX+8Wa6ZPNDvqcxq36XpUDLh42FLetFU7odllI=
  github.com/golang/mock v1.7.0-rc.1 h1:YojYx61/OLFsiv6Rw1Z96LpldJIy31o+UHmwAUMJ6/U=
-@@ -41,10 +49,20 @@ github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
+@@ -51,6 +59,14 @@ github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
  github.com/kr/pretty v0.3.1/go.mod h1:hoEshYVHaxMs3cyo3Yncou5ZscifuDolrwPKZanG3xk=
  github.com/kr/text v0.2.0 h1:5Nx0Ya0ZqY2ygV366QzturHI13Jq95ApcVaJBhpS+AY=
  github.com/kr/text v0.2.0/go.mod h1:eLer722TekiGuMkidMxC/pM04lWEeraHUUmBw8l2grE=
@@ -102,13 +130,16 @@ index dbc096b..b94c964 100644
  github.com/libp2p/go-nat v1.0.1-0.20250821073202-01afc089f138 h1:YohuNPT/1k3VcThCQlBZ43PCPWPfMRS1zcxWBF2SLK8=
  github.com/libp2p/go-nat v1.0.1-0.20250821073202-01afc089f138/go.mod h1:TXQg5tfSy+bUjnhT5728j5j/MBj7keIYqqZ1+8k/ui8=
  github.com/libp2p/go-netroute v0.2.1 h1:V8kVrpD8GK0Riv15/7VN6RbUQ3URNZVosw7H2v9tksU=
- github.com/libp2p/go-netroute v0.2.1/go.mod h1:hraioZr0fhBjG0ZRXJJ6Zj2IVEVNx6tDTFQfSmcq7mQ=
+@@ -60,6 +76,8 @@ github.com/mattn/go-colorable v0.1.13/go.mod h1:7S9/ev0klgBDR4GtXTXX8a3vIGJpMovk
+ github.com/mattn/go-isatty v0.0.16/go.mod h1:kYGgaQfpe5nmfYZH+SKPsOc2e4SrIfOl2e/yFXSvRLM=
+ github.com/mattn/go-isatty v0.0.20 h1:xfD0iDuEKnDkl03q4limB+vH+GxLEtL/jb4xVJSWWEY=
+ github.com/mattn/go-isatty v0.0.20/go.mod h1:W+V8PltTTMOvKvAeJH7IuucS94S2C6jfK/D7dTCTo3Y=
 +github.com/mholt/acmez/v3 v3.1.7 h1:XTqpuUcRdRoIBuDoI+M4mCnRnPTPN4rqH3Mb723Rg4U=
 +github.com/mholt/acmez/v3 v3.1.7/go.mod h1:Lwv6P/czh/AOq+c99tAzP68/VP92s+8y+hDs4FCgxvo=
- github.com/miekg/dns v1.1.73 h1:uhT8nJxmTrPJYClxVxTCX+CVn6qnzSiybRk72Z6DgrE=
- github.com/miekg/dns v1.1.73/go.mod h1:RW2Obtfd5NZHvOFe3zYG0W8koWOQtAzyHaLo8vASBuQ=
+ github.com/miekg/dns v1.1.74 h1:L8cDl5Wp6b/17P0GWzWj1kikjJZ1iGhoqSwcxpM1Vok=
+ github.com/miekg/dns v1.1.74/go.mod h1:ZUqmJcMPWPy+rZbk6jrZnjjQKlVG6rWqurbnm1tD50w=
  github.com/molecule-man/go-brrr v1.2.0 h1:dOJU45BC3Gc2WXoxAW0rgCAgVuu2gruAOGncfieA0Jw=
-@@ -87,8 +105,22 @@ github.com/yuin/goldmark v1.4.1/go.mod h1:mwnBkeHKe2W/ZEtQ+71ViKU8L12m81fl3OWwC1
+@@ -102,8 +120,22 @@ github.com/yuin/goldmark v1.4.1/go.mod h1:mwnBkeHKe2W/ZEtQ+71ViKU8L12m81fl3OWwC1
  github.com/yuin/gopher-lua v0.0.0-20190206043414-8bfc7677f583/go.mod h1:gqRgreBUhTSL0GeU64rtZ3Uq3wtjOa/TB2YfrtkCbVQ=
  github.com/yuin/gopher-lua v1.1.2 h1:yF/FjE3hD65tBbt0VXLE13HWS9h34fdzJmrWRXwobGA=
  github.com/yuin/gopher-lua v1.1.2/go.mod h1:7aRmXIWl37SqRf0koeyylBEzJ+aPt8A+mmkQ4f1ntR8=
@@ -162,7 +193,7 @@ index 0000000..b4d2971
 +	return &snowlink.ClientConfig{ConfigJson: string(raw)}, nil
 +}
 diff --git a/infra/conf/xray.go b/infra/conf/xray.go
-index 2c94ce5..cf03def 100644
+index 1515948..85e63a6 100644
 --- a/infra/conf/xray.go
 +++ b/infra/conf/xray.go
 @@ -57,6 +57,7 @@ var (
@@ -173,24 +204,12 @@ index 2c94ce5..cf03def 100644
  	}, "protocol", "settings")
  )
  
-diff --git a/main/distro/all/all.go b/main/distro/all/all.go
-index 840d0e1..f41fa4b 100644
---- a/main/distro/all/all.go
-+++ b/main/distro/all/all.go
-@@ -43,6 +43,7 @@ import (
- 	_ "github.com/xtls/xray-core/proxy/loopback"
- 	_ "github.com/xtls/xray-core/proxy/masque"
- 	_ "github.com/xtls/xray-core/proxy/shadowsocks"
-+	_ "github.com/xtls/xray-core/proxy/snowlink"
- 	_ "github.com/xtls/xray-core/proxy/socks"
- 	_ "github.com/xtls/xray-core/proxy/trojan"
- 	_ "github.com/xtls/xray-core/proxy/vless/inbound"
 diff --git a/proxy/snowlink/client.go b/proxy/snowlink/client.go
 new file mode 100644
-index 0000000..5e45222
+index 0000000..fb31d8b
 --- /dev/null
 +++ b/proxy/snowlink/client.go
-@@ -0,0 +1,446 @@
+@@ -0,0 +1,436 @@
 +// Package snowlink implements the snowlink outbound protocol for Xray-core.
 +// Protocol logic lives in snowlink.local/api; this package glues Xray's config,
 +// routing, DNS, logging, and Android/system socket controllers onto the API.
@@ -209,6 +228,8 @@ index 0000000..5e45222
 +	"syscall"
 +	"time"
 +
++	dns "github.com/xtls/xray-core/app/dns/types"
++	"github.com/xtls/xray-core/app/policy"
 +	"github.com/xtls/xray-core/common"
 +	"github.com/xtls/xray-core/common/buf"
 +	"github.com/xtls/xray-core/common/errors"
@@ -217,10 +238,7 @@ index 0000000..5e45222
 +	"github.com/xtls/xray-core/common/session"
 +	"github.com/xtls/xray-core/common/signal"
 +	"github.com/xtls/xray-core/common/task"
-+	"github.com/xtls/xray-core/core"
-+	"github.com/xtls/xray-core/features/dns"
-+	"github.com/xtls/xray-core/features/policy"
-+	"github.com/xtls/xray-core/transport"
++	"github.com/xtls/xray-core/core/runtime"
 +	"github.com/xtls/xray-core/transport/internet"
 +
 +	slapi "snowlink.local/api"
@@ -419,13 +437,14 @@ index 0000000..5e45222
 +
 +// Handler is the Xray outbound proxy handler for snowlink.
 +type Handler struct {
-+	policyManager policy.Manager
++	policyManager *policy.Instance
 +	client        *slapi.Client
 +	warmOnce      sync.Once
 +}
 +
 +// NewClient constructs a Handler from a validated snowlink.ClientConfig.
-+func NewClient(ctx context.Context, cfg slapi.ClientConfig, pm policy.Manager, dnsClient dns.Client) (*Handler, error) {
++// lookupDNS may return nil, which selects the system resolver.
++func NewClient(ctx context.Context, cfg slapi.ClientConfig, pm *policy.Instance, lookupDNS func() dns.Client) (*Handler, error) {
 +	serverAddr := stdnet.JoinHostPort(cfg.Server, strconv.Itoa(cfg.Ports[0]))
 +	cfg.Protect = func(fd uintptr) bool {
 +		internet.ControllersLock.Lock()
@@ -442,8 +461,8 @@ index 0000000..5e45222
 +		if addr, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(host), "[]")); err == nil {
 +			return []netip.Addr{addr.Unmap()}, nil
 +		}
-+		if dnsClient != nil {
-+			ips, _, err := dnsClient.LookupIP(host, dns.IPOption{IPv4Enable: true, IPv6Enable: true})
++		if dnsClient := lookupDNS(); dnsClient != nil {
++			ips, _, err := dnsClient.LookupIP(rctx, host, dns.IPOption{IPv4Enable: true, IPv6Enable: true})
 +			if err == nil && len(ips) > 0 {
 +				out := make([]netip.Addr, 0, len(ips))
 +				for _, ip := range ips {
@@ -505,7 +524,7 @@ index 0000000..5e45222
 +}
 +
 +// Process implements proxy.Outbound.
-+func (h *Handler) Process(ctx context.Context, link *transport.Link, _ internet.Dialer) error {
++func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
 +	outbounds := session.OutboundsFromContext(ctx)
 +	if len(outbounds) == 0 {
 +		return errors.New("snowlink: missing outbound context")
@@ -613,33 +632,23 @@ index 0000000..5e45222
 +	return nil
 +}
 +
-+func init() {
-+	common.Must(common.RegisterConfig((*ClientConfig)(nil), func(ctx context.Context, config interface{}) (interface{}, error) {
-+		cc := config.(*ClientConfig)
-+		var opts Options
-+		if err := json.Unmarshal([]byte(cc.GetConfigJson()), &opts); err != nil {
-+			return nil, errors.New("snowlink: bad config json").Base(err)
-+		}
-+		cfg, err := BuildConfig(opts)
-+		if err != nil {
-+			return nil, err
-+		}
-+		var pm policy.Manager
-+		var dc dns.Client
-+		if v := core.FromContext(ctx); v != nil {
-+			if f := v.GetFeature(policy.ManagerType()); f != nil {
-+				pm = f.(policy.Manager)
-+			}
-+			if f := v.GetFeature(dns.ClientType()); f != nil {
-+				dc = f.(dns.Client)
-+			}
-+		}
-+		return NewClient(ctx, cfg, pm, dc)
-+	}))
++// New builds the outbound from its protobuf config; core.ProxyOutbounds registers it.
++func New(ctx context.Context, config *ClientConfig) (*Handler, error) {
++	var opts Options
++	if err := json.Unmarshal([]byte(config.GetConfigJson()), &opts); err != nil {
++		return nil, errors.New("snowlink: bad config json").Base(err)
++	}
++	cfg, err := BuildConfig(opts)
++	if err != nil {
++		return nil, err
++	}
++	instance := runtime.MustFromContext(ctx)
++	// Read the DNS app at lookup time: it may be created after the outbounds.
++	return NewClient(ctx, cfg, instance.Policy, func() dns.Client { return instance.DNS })
 +}
 diff --git a/proxy/snowlink/client_test.go b/proxy/snowlink/client_test.go
 new file mode 100644
-index 0000000..c0458a3
+index 0000000..0755768
 --- /dev/null
 +++ b/proxy/snowlink/client_test.go
 @@ -0,0 +1,168 @@
@@ -656,13 +665,13 @@ index 0000000..c0458a3
 +	"testing"
 +	"time"
 +
++	dns "github.com/xtls/xray-core/app/dns/types"
 +	"github.com/xtls/xray-core/common/buf"
 +	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/pipe"
 +	"github.com/xtls/xray-core/common/serial"
 +	"github.com/xtls/xray-core/common/session"
 +	"github.com/xtls/xray-core/proxy/snowlink"
-+	"github.com/xtls/xray-core/transport"
-+	"github.com/xtls/xray-core/transport/pipe"
 +
 +	slapi "snowlink.local/api"
 +	"snowlink.local/test/e2e"
@@ -744,7 +753,7 @@ index 0000000..c0458a3
 +			if err != nil {
 +				t.Fatal(err)
 +			}
-+			h, err := snowlink.NewClient(context.Background(), cfg, nil, nil)
++			h, err := snowlink.NewClient(context.Background(), cfg, nil, func() dns.Client { return nil })
 +			if err != nil {
 +				t.Fatal(err)
 +			}
@@ -755,12 +764,12 @@ index 0000000..c0458a3
 +			defer cancel()
 +			upR, upW := pipe.New()
 +			downR, downW := pipe.New()
-+			link := &transport.Link{Reader: upR, Writer: downW}
++			link := &buf.Link{Reader: upR, Writer: downW}
 +			obCtx := session.ContextWithOutbounds(ctx, []*session.Outbound{{
 +				Target: net.TCPDestination(net.ParseAddress(httpHost), net.Port(httpPort)),
 +			}})
 +			errCh := make(chan error, 1)
-+			go func() { errCh <- h.Process(obCtx, link, nil) }()
++			go func() { errCh <- h.Process(obCtx, link) }()
 +
 +			req := "GET / HTTP/1.1\r\nHost: " + httpSrv.Listener.Addr().String() + "\r\nConnection: close\r\n\r\n"
 +			b := buf.New()
@@ -786,13 +795,13 @@ index 0000000..c0458a3
 +			// 2) UDP echo via Process
 +			uUpR, uUpW := pipe.New()
 +			uDownR, uDownW := pipe.New()
-+			uLink := &transport.Link{Reader: uUpR, Writer: uDownW}
++			uLink := &buf.Link{Reader: uUpR, Writer: uDownW}
 +			uCtx, uCancel := context.WithTimeout(context.Background(), 15*time.Second)
 +			defer uCancel()
 +			uObCtx := session.ContextWithOutbounds(uCtx, []*session.Outbound{{
 +				Target: net.UDPDestination(net.ParseAddress(udpHost), net.Port(udpEchoPort)),
 +			}})
-+			go func() { _ = h.Process(uObCtx, uLink, nil) }()
++			go func() { _ = h.Process(uObCtx, uLink) }()
 +
 +			ub := buf.New()
 +			ub.Write([]byte("xray-ping-" + mode))
@@ -933,5 +942,5 @@ index 0000000..b7f4da4
 +	})
 +}
 -- 
-2.55.0.windows.3
+2.43.0
 

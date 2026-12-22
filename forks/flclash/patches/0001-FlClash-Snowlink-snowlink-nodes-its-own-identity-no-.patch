@@ -1,0 +1,1389 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: snowlink <snowlink@localhost>
+Date: Tue, 22 Dec 2026 18:42:24 +0000
+Subject: [PATCH] FlClash Snowlink: snowlink nodes, its own identity, no
+ upstream updates
+
+The node form, the YAML editor and the link importer know type: snowlink and snowlink://. The app
+installs beside the stock one: its own application ids, names, data directory, Helper service, port
+and socket, and only flclash:// on the desktop. An upstream release has no snowlink outbound, so the
+update check always finds this build current.
+---
+ .agents/architecture.md                       | 22 ++++++-------
+ android/app/build.gradle.kts                  |  3 +-
+ .../common/src/main/res/values/strings.xml    |  2 +-
+ arb/intl_en.arb                               |  2 +-
+ arb/intl_es.arb                               |  2 +-
+ arb/intl_fr.arb                               |  2 +-
+ arb/intl_ja.arb                               |  2 +-
+ arb/intl_ko.arb                               |  2 +-
+ arb/intl_ru.arb                               |  2 +-
+ arb/intl_zh.arb                               |  2 +-
+ build_config.yaml                             |  4 +--
+ lib/common/constant.dart                      | 22 ++++++++-----
+ lib/common/package.dart                       |  2 +-
+ lib/common/protocol.dart                      |  4 +++
+ lib/common/request.dart                       | 10 ++----
+ lib/common/window.dart                        |  4 +--
+ lib/features/editor/clash_schema.dart         | 24 ++++++++++++++
+ .../editor/generated/concord_tiers.dart       |  1 +
+ lib/l10n/l10n.dart                            |  2 +-
+ lib/l10n/l10n_en.dart                         |  2 +-
+ lib/l10n/l10n_es.dart                         |  2 +-
+ lib/l10n/l10n_fr.dart                         |  2 +-
+ lib/l10n/l10n_ja.dart                         |  2 +-
+ lib/l10n/l10n_ko.dart                         |  2 +-
+ lib/l10n/l10n_ru.dart                         |  2 +-
+ lib/l10n/l10n_zh.dart                         |  2 +-
+ lib/models/clash_config.dart                  | 14 ++++++--
+ linux/CMakeLists.txt                          |  4 +--
+ linux/packaging/appimage/make_config.yaml     |  4 +--
+ linux/packaging/deb/make_config.yaml          | 10 +++---
+ linux/packaging/rpm/make_config.yaml          |  8 ++---
+ linux/runner/my_application.cc                |  4 +--
+ macos/Runner.xcodeproj/project.pbxproj        |  6 ++--
+ macos/Runner/Configs/AppInfo.xcconfig         |  2 +-
+ macos/packaging/dmg/make_config.yaml          |  2 +-
+ .../setup_hooks/lib/src/artifact_set.dart     |  2 +-
+ services/helper/names.txt                     |  8 ++---
+ services/helper/src/service/firewall.rs       | 12 +++----
+ services/helper/src/service/hub.rs            | 14 ++++----
+ services/helper/src/service/linux.rs          |  6 ++--
+ services/helper/src/service/owner.rs          |  4 +--
+ services/helper/src/service/protocol.rs       |  6 ++--
+ test/common/system_test.dart                  | 19 ++++++-----
+ test/core/desktop/helper_client_test.dart     | 10 +++---
+ test/core/desktop/lifecycle_test.dart         |  2 +-
+ test/lint/length_ratchets.txt                 |  2 +-
+ test/providers/backup_restore_test.dart       |  2 +-
+ test/providers/custom_state_test.dart         |  3 +-
+ test/tool/app_identity_test.dart              | 33 +++++++++++--------
+ windows/packaging/exe/inno_setup.iss          | 12 +++----
+ windows/packaging/exe/make_config.yaml        |  6 ++--
+ windows/runner/Runner.rc                      |  6 ++--
+ windows/runner/main.cpp                       |  2 +-
+ 53 files changed, 190 insertions(+), 141 deletions(-)
+
+diff --git a/.agents/architecture.md b/.agents/architecture.md
+index 2b1f4420..e0f4ba50 100644
+--- a/.agents/architecture.md
++++ b/.agents/architecture.md
+@@ -1771,7 +1771,7 @@ build is rerun. The hook never changes or removes a published set, since nothing
+ it is done: it reuses a set whose members still have their bytes and permissions, as Concord's dist reuses its own
+ output, and fails naming the directory to delete when they do not. Old sets stay until someone deletes
+ `libclash/<target>/` (`.agents/commands.md`). The file names are fixed: `FlClashCore` (`coreFileName` in
+-`lib/common/release_asset.dart`) and `FlClashHelperService` (`appHelperService`), which `artifact_set.dart` repeats;
++`lib/common/release_asset.dart`) and `FlClashSnowlinkHelperService` (`appHelperService`), which `artifact_set.dart` repeats;
+ `test/core/desktop/helper_service_key_test.dart` checks them, the layout root, `current` and `manifest.json` against
+ the fields CMake, Xcode and the installer actually use. Every
+ desktop platform also gets Concord's Tailscale library (`libconcord_tsnet.dylib`, `libconcord_tsnet.so`,
+@@ -1794,7 +1794,7 @@ packaging checks the bundled Core still names the bundled library's hash:
+   app and the Core. The hook builds the Core and library for whichever slice Flutter asks for, into the same
+   `libclash/macos/`. The `Stage Core` phase copies the set after the hook may have published a new one and fails when none
+   is published or a file lacks a slice for `ARCHS`, so a skipped hook cannot stage a stale Core silently.
+-- Linux and Windows: `FlClashCore`, the library, the Rust `FlClashHelperService`, and a `manifest.json` holding
++- Linux and Windows: `FlClashCore`, the library, the Rust `FlClashSnowlinkHelperService`, and a `manifest.json` holding
+   `coreSha256` and listing all four, in one set under `libclash/<Flutter target platform>/` (`libclash/windows-arm64/`), which CMake reads as
+   `libclash/${FLUTTER_TARGET_PLATFORM}`, so building one architecture never rewrites another's artifacts and a skipped
+   hook still finds its own; the Core builds before the Helper because the Helper embeds its hash, and the set is
+@@ -2150,7 +2150,7 @@ after calculating the SHA256 of the Core produced for the active Flutter configu
+ 
+ The helper owns its Windows Service Control Manager lifecycle through two elevated commands:
+ 
+-- `FlClashHelperService.exe install --owner-pid <pid>` reads the account of that process (the app, which Dart names with
++- `FlClashSnowlinkHelperService.exe install --owner-pid <pid>` reads the account of that process (the app, which Dart names with
+   its own PID because the elevated installer may be another administrator), stops and removes any stale registration,
+   copies itself, the Core and the Core's library (the names the setup hook gives the Helper build beside the Core
+   SHA256, so no manifest on disk is read) to `%ProgramFiles%\<service name>` (the shell's Program Files folder, not
+@@ -2165,7 +2165,7 @@ The helper owns its Windows Service Control Manager lifecycle through two elevat
+   otherwise. Both deletions match name, direction and the copied Core's path, so another program's rule of that name
+   stays. The Helper is the only owner of that rule; a failure is printed and does not fail the command. The rule
+   does not follow allow-LAN, which the Core's listen address already enforces.
+-- `FlClashHelperService.exe uninstall` stops the service, waits for shutdown, removes its registration and the copy
++- `FlClashSnowlinkHelperService.exe uninstall` stops the service, waits for shutdown, removes its registration and the copy
+   under Program Files, and is also used by the Windows package installer and uninstaller. An update therefore
+   unregisters the service and deletes the copy, and the next TUN authorization installs a fresh one; a portable copy
+   has no such step, so `HelperClient` also compares the installed Helper with the packaged one and treats a
+@@ -2180,8 +2180,8 @@ Elevation goes through `pkexec` so polkit raises the system prompt. When pkexec
+ polkit agent runs (common under tiling window managers), it falls back to `sudo`: cached credentials first, then a
+ password the app asks for and hands to `sudo -S` on stdin. A 126 means the user dismissed the polkit dialog and is final.
+ 
+-- `FlClashHelperService install`, run through `LinuxElevation` (`lib/common/linux_elevation.dart`), writes
+-  `/etc/systemd/system/flclash-helper.service` for the current executable path and enables and restarts it. It reads
++- `FlClashSnowlinkHelperService install`, run through `LinuxElevation` (`lib/common/linux_elevation.dart`), writes
++  `/etc/systemd/system/flclash-snowlink-helper.service` for the current executable path and enables and restarts it. It reads
+   `PKEXEC_UID`/`SUDO_UID` to learn who asked, and refuses to install without one — there would be no account to grant
+   the socket to. It also refuses a Helper whose binary or directory is not root-owned and non-writable (a unit runs it
+   as root at every boot, so an unpacked bundle would be a standing escalation), and refuses to replace a unit already
+@@ -2192,11 +2192,11 @@ password the app asks for and hands to `sudo -S` on stdin. A 126 means the user
+ - The rpm spec sets `debug_package` and `__os_install_post` to nil for the same reason: rpmbuild's find-debuginfo and
+   brp-strip rewrite `FlClashCore`, and a Core whose SHA256 no longer matches the Helper's embedded value is refused at
+   `/start`, which silently degrades every launch to the direct Core.
+-- `FlClashHelperService uninstall` disables the unit, removes it and reloads systemd.
++- `FlClashSnowlinkHelperService uninstall` disables the unit, removes it and reloads systemd.
+ - The unit carries `Group=` (the owner's primary GID), `RuntimeDirectory=flclash`, the owner's UID/GID in
+   `FLCLASH_HELPER_OWNER_UID` and `FLCLASH_HELPER_OWNER_GID`, a double-quoted `ExecStart=` with `%` escaped, and `Restart=on-failure` under a
+   start limit so a broken unit ends up failed instead of restarting forever. The helper serves
+-  `/run/flclash/helper.sock` at mode `0660`, additionally drops any connection whose `SO_PEERCRED` UID is not the
++  `/run/flclash-snowlink/helper.sock` at mode `0660`, additionally drops any connection whose `SO_PEERCRED` UID is not the
+   owner's, logs and retries an `accept` failure instead of letting hyper end the server, and handles SIGTERM so
+   `systemctl stop` still runs its own Core teardown.
+ - `/start` additionally requires the Core address to be a socket owned by the owner UID before spawning, since the
+@@ -2268,13 +2268,13 @@ packaged Helper's). Every Flutter build mode uses the same protocol and may use
+ `/start` and `/stop` take at most 4096 bytes and need a `Content-Length` (HTTP 413 and 411 otherwise); `HelperClient`
+ always sends one. All endpoints reject `Origin` headers and non-local `Host` values, preventing browser requests and DNS
+ rebinding through an owner-account browser, which would otherwise pass the Windows account check. The accepted
+-authorities are `127.0.0.1`, `localhost` and the Linux Unix-socket placeholder `FlClashHelperService`. The Helper grants
++authorities are `127.0.0.1`, `localhost` and the Linux Unix-socket placeholder `FlClashSnowlinkHelperService`. The Helper grants
+ no CORS access.
+ 
+-Endpoints bind only to `127.0.0.1` on Windows and to `/run/flclash/helper.sock` on Linux, and do not use
++Endpoints bind only to `127.0.0.1` on Windows and to `/run/flclash-snowlink/helper.sock` on Linux, and do not use
+ request-token authentication. The Windows port is picked by the system, because Hyper-V and WinNAT reserve ranges that
+ can cover any fixed one, and published as the `Port` DWORD of a volatile `Runtime` key under the service's own registry
+-key, which only administrators can write; `HelperClient` reads it per request and falls back to 47890, where a Helper
++key, which only administrators can write; `HelperClient` reads it per request and falls back to 47891, where a Helper
+ from before listens. Who may call them is decided per connection, before any request is read: the Linux
+ socket drops a peer whose `SO_PEERCRED` UID is not the owner's, and the Windows listener (`service/peer.rs`) traces the
+ connection through the TCP table to the process holding its client end and drops it unless that process runs as the
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index d2dc4a24..a1ba74e2 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -33,7 +33,8 @@ android {
+     }
+ 
+     defaultConfig {
+-        applicationId = "com.follow.clash"
++        // A separate id, so it installs alongside the stock FlClash; namespace and channels stay as upstream.
++        applicationId = "io.github.snowlink.flclash"
+         minSdk = flutter.minSdkVersion
+         targetSdk = libs.versions.targetSdk.get().toInt()
+         versionCode = flutter.versionCode
+diff --git a/android/common/src/main/res/values/strings.xml b/android/common/src/main/res/values/strings.xml
+index 1e795f3c..a2c2b227 100644
+--- a/android/common/src/main/res/values/strings.xml
++++ b/android/common/src/main/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name">FlClash</string>
++    <string name="app_name">FlClash Snowlink</string>
+     <string name="service_channel_name">FlClash Service</string>
+ </resources>
+diff --git a/arb/intl_en.arb b/arb/intl_en.arb
+index 89961801..0f52a8e2 100644
+--- a/arb/intl_en.arb
++++ b/arb/intl_en.arb
+@@ -835,7 +835,7 @@
+   "tolerance": "Tolerance",
+   "inputProxyGroupName": "Enter the proxy group name",
+   "helperCorruptTip": "Helper service unavailable; TUN mode cannot be enabled. Reinstall FlClash to restore it.",
+-  "helperInsecureDirTip": "The folder the Helper is copied to (FlClashHelperService under Program Files) can be modified by other accounts, so the Helper service cannot be registered. Check that folder's permissions and try again.",
++  "helperInsecureDirTip": "The folder the Helper is copied to (FlClashSnowlinkHelperService under Program Files) can be modified by other accounts, so the Helper service cannot be registered. Check that folder's permissions and try again.",
+   "tunAuthorizationFailed": "TUN could not be authorized, so it is not used in this run.",
+   "sudoPasswordTitle": "Enter your password for sudo",
+   "coreBlockedByPolicyTip": "Windows refused to run FlClashCore.exe (error {code}). An app control policy such as Smart App Control or AppLocker blocks unsigned programs; allow FlClash in that policy or turn it off, then try again.",
+diff --git a/arb/intl_es.arb b/arb/intl_es.arb
+index 77265b80..0b41efef 100644
+--- a/arb/intl_es.arb
++++ b/arb/intl_es.arb
+@@ -761,7 +761,7 @@
+   "tolerance": "Tolerancia",
+   "inputProxyGroupName": "Introduce el nombre del grupo de proxies",
+   "helperCorruptTip": "El servicio auxiliar (Helper) no está disponible; no se puede activar el modo TUN. Reinstala FlClash para restaurarlo.",
+-  "helperInsecureDirTip": "La carpeta a la que se copia el Helper (FlClashHelperService en Program Files) puede ser modificada por otras cuentas, por lo que no se puede registrar el servicio Helper. Revisa los permisos de esa carpeta e inténtalo de nuevo.",
++  "helperInsecureDirTip": "La carpeta a la que se copia el Helper (FlClashSnowlinkHelperService en Program Files) puede ser modificada por otras cuentas, por lo que no se puede registrar el servicio Helper. Revisa los permisos de esa carpeta e inténtalo de nuevo.",
+   "tunAuthorizationFailed": "No se pudo autorizar TUN, así que no se usa en esta ejecución.",
+   "sudoPasswordTitle": "Introduce tu contraseña para sudo",
+   "coreBlockedByPolicyTip": "Windows se negó a ejecutar FlClashCore.exe (error {code}). Una directiva de control de aplicaciones, como Smart App Control o AppLocker, bloquea los programas sin firmar; permite FlClash en esa directiva o desactívala e inténtalo de nuevo.",
+diff --git a/arb/intl_fr.arb b/arb/intl_fr.arb
+index 94570353..277091d0 100644
+--- a/arb/intl_fr.arb
++++ b/arb/intl_fr.arb
+@@ -761,7 +761,7 @@
+   "tolerance": "Tolérance",
+   "inputProxyGroupName": "Saisissez le nom du groupe de proxys",
+   "helperCorruptTip": "Service Helper indisponible ; le mode TUN ne peut pas être activé. Réinstallez FlClash pour le rétablir.",
+-  "helperInsecureDirTip": "Le dossier où le Helper est copié (FlClashHelperService dans Program Files) peut être modifié par d'autres comptes, le service Helper ne peut donc pas être enregistré. Vérifiez les autorisations de ce dossier puis réessayez.",
++  "helperInsecureDirTip": "Le dossier où le Helper est copié (FlClashSnowlinkHelperService dans Program Files) peut être modifié par d'autres comptes, le service Helper ne peut donc pas être enregistré. Vérifiez les autorisations de ce dossier puis réessayez.",
+   "tunAuthorizationFailed": "Le TUN n'a pas pu être autorisé, il n'est pas utilisé pendant cette exécution.",
+   "sudoPasswordTitle": "Saisissez votre mot de passe pour sudo",
+   "coreBlockedByPolicyTip": "Windows a refusé d’exécuter FlClashCore.exe (erreur {code}). Une stratégie de contrôle des applications, telle que Smart App Control ou AppLocker, bloque les programmes non signés ; autorisez FlClash dans cette stratégie ou désactivez-la, puis réessayez.",
+diff --git a/arb/intl_ja.arb b/arb/intl_ja.arb
+index 64c0b05a..66cb9752 100644
+--- a/arb/intl_ja.arb
++++ b/arb/intl_ja.arb
+@@ -761,7 +761,7 @@
+   "tolerance": "許容値",
+   "inputProxyGroupName": "プロキシグループ名を入力してください",
+   "helperCorruptTip": "Helper サービスが利用できないため、TUN モードを有効にできません。FlClash を再インストールしてください。",
+-  "helperInsecureDirTip": "Helper のコピー先ディレクトリ（Program Files 内の FlClashHelperService）が他のアカウントから変更可能なため、Helper サービスを登録できません。このディレクトリの権限を確認してからやり直してください。",
++  "helperInsecureDirTip": "Helper のコピー先ディレクトリ（Program Files 内の FlClashSnowlinkHelperService）が他のアカウントから変更可能なため、Helper サービスを登録できません。このディレクトリの権限を確認してからやり直してください。",
+   "tunAuthorizationFailed": "TUN を承認できなかったため、今回の実行では TUN を使用しません。",
+   "sudoPasswordTitle": "sudo のパスワードを入力",
+   "coreBlockedByPolicyTip": "Windows が FlClashCore.exe の実行を拒否しました（エラー {code}）。スマート アプリ コントロールや AppLocker などのアプリ制御ポリシーは未署名のプログラムをブロックします。ポリシーで FlClash を許可するか、ポリシーを無効にしてから再試行してください。",
+diff --git a/arb/intl_ko.arb b/arb/intl_ko.arb
+index 8b7c0a7b..2ec7a58a 100644
+--- a/arb/intl_ko.arb
++++ b/arb/intl_ko.arb
+@@ -761,7 +761,7 @@
+   "tolerance": "허용 오차",
+   "inputProxyGroupName": "프록시 그룹 이름을 입력하세요",
+   "helperCorruptTip": "헬퍼 서비스를 사용할 수 없어 TUN 모드를 켤 수 없습니다. FlClash를 다시 설치하여 복구하세요.",
+-  "helperInsecureDirTip": "Helper가 복사되는 폴더(Program Files의 FlClashHelperService)를 다른 계정에서 수정할 수 있어 헬퍼 서비스를 등록할 수 없습니다. 해당 폴더의 권한을 확인한 뒤 다시 시도하세요.",
++  "helperInsecureDirTip": "Helper가 복사되는 폴더(Program Files의 FlClashSnowlinkHelperService)를 다른 계정에서 수정할 수 있어 헬퍼 서비스를 등록할 수 없습니다. 해당 폴더의 권한을 확인한 뒤 다시 시도하세요.",
+   "tunAuthorizationFailed": "TUN 권한을 받지 못해 이번 실행에서는 TUN을 사용하지 않습니다.",
+   "sudoPasswordTitle": "sudo 비밀번호를 입력하세요",
+   "coreBlockedByPolicyTip": "Windows에서 FlClashCore.exe 실행을 거부했습니다(오류 {code}). Smart App Control이나 AppLocker와 같은 앱 제어 정책이 서명되지 않은 프로그램을 차단합니다. 해당 정책에서 FlClash를 허용하거나 정책을 끈 후 다시 시도하세요.",
+diff --git a/arb/intl_ru.arb b/arb/intl_ru.arb
+index a4e52165..556308d4 100644
+--- a/arb/intl_ru.arb
++++ b/arb/intl_ru.arb
+@@ -761,7 +761,7 @@
+   "tolerance": "Допуск",
+   "inputProxyGroupName": "Введите название группы прокси",
+   "helperCorruptTip": "Служба Helper недоступна, поэтому TUN-режим включить нельзя. Переустановите FlClash.",
+-  "helperInsecureDirTip": "Каталог, в который копируется Helper (FlClashHelperService в Program Files), доступен для изменения другим учётным записям, поэтому службу Helper нельзя зарегистрировать. Проверьте права доступа к этому каталогу и повторите попытку.",
++  "helperInsecureDirTip": "Каталог, в который копируется Helper (FlClashSnowlinkHelperService в Program Files), доступен для изменения другим учётным записям, поэтому службу Helper нельзя зарегистрировать. Проверьте права доступа к этому каталогу и повторите попытку.",
+   "tunAuthorizationFailed": "Не удалось авторизовать TUN, в этом запуске он не используется.",
+   "sudoPasswordTitle": "Введите пароль для sudo",
+   "coreBlockedByPolicyTip": "Windows отказалась запускать FlClashCore.exe (ошибка {code}). Политики контроля приложений, такие как Smart App Control или AppLocker, блокируют неподписанные программы; разрешите FlClash в этой политике или отключите её и повторите попытку.",
+diff --git a/arb/intl_zh.arb b/arb/intl_zh.arb
+index 478c2d57..a884da7c 100644
+--- a/arb/intl_zh.arb
++++ b/arb/intl_zh.arb
+@@ -761,7 +761,7 @@
+   "tolerance": "容差",
+   "inputProxyGroupName": "输入策略组名称",
+   "helperCorruptTip": "Helper 服务不可用，无法启用 TUN 模式，请重新安装 FlClash。",
+-  "helperInsecureDirTip": "Helper 的副本目录（Program Files 下的 FlClashHelperService）可被其他账号修改，无法注册 Helper 服务。请检查该目录的权限后重试。",
++  "helperInsecureDirTip": "Helper 的副本目录（Program Files 下的 FlClashSnowlinkHelperService）可被其他账号修改，无法注册 Helper 服务。请检查该目录的权限后重试。",
+   "tunAuthorizationFailed": "虚拟网卡授权失败，本次运行不使用虚拟网卡。",
+   "sudoPasswordTitle": "输入 sudo 密码",
+   "coreBlockedByPolicyTip": "Windows 拒绝运行 FlClashCore.exe（错误 {code}）。智能应用控制、AppLocker 等应用控制策略会拦截未签名程序，请在该策略中放行 FlClash 或关闭策略后重试。",
+diff --git a/build_config.yaml b/build_config.yaml
+index 6f891e04..d1e11d53 100644
+--- a/build_config.yaml
++++ b/build_config.yaml
+@@ -1,4 +1,4 @@
+ concord_dir: concord
+-core_bundle_id: com.follow.clash.core
+-product_name: FlClash
++core_bundle_id: io.github.snowlink.flclash.core
++product_name: FlClash Snowlink
+ helper_dir: services/helper
+diff --git a/lib/common/constant.dart b/lib/common/constant.dart
+index 3b2ec8ab..2aacc1e2 100644
+--- a/lib/common/constant.dart
++++ b/lib/common/constant.dart
+@@ -11,30 +11,33 @@ import 'package:flutter/widgets.dart';
+ import 'layout.dart';
+ import 'system.dart';
+ 
+-/// Subscription servers match it in the User-Agent and the Helper accepts a
+-/// Core socket only under a directory of this name.
+-const appName = 'FlClash';
++/// Subscription servers match it in the User-Agent, so it stays the stock name.
++const userAgentName = 'FlClash';
++const appName = 'FlClash Snowlink';
++
++/// The Helper accepts a Core socket only under a directory of this name.
++const coreSocketDirectory = 'FlClash';
+ 
+ /// The status card's glow while su is granted stays off until the card shows
+ /// something that needs root again.
+ const suAccessGlowShown = false;
+ 
+-const appHelperService = 'FlClashHelperService';
++const appHelperService = 'FlClashSnowlinkHelperService';
+ const coreManifestName = 'manifest.json';
+ const browserUa =
+     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+ const packageName = 'com.follow.clash';
+ final unixSocketPath = _privateSocketPath();
+ final windowsPipeName = '\\\\.\\pipe\\FlClashCore_${_randomId()}';
+-const helperPort = 47890;
++const helperPort = 47891;
+ const helperServiceKey =
+     'SYSTEM\\CurrentControlSet\\Services\\$appHelperService';
+ const helperPortKey = '$helperServiceKey\\Runtime';
+ const helperPortValue = 'Port';
+-const helperSocketPath = '/run/flclash/helper.sock';
+-const helperUnitName = 'flclash-helper.service';
++const helperSocketPath = '/run/flclash-snowlink/helper.sock';
++const helperUnitName = 'flclash-snowlink-helper.service';
+ const helperUnitPath = '/etc/systemd/system/$helperUnitName';
+-const linuxUrlHandlerDesktopId = 'flclash-url-handler.desktop';
++const linuxUrlHandlerDesktopId = 'flclash-snowlink-url-handler.desktop';
+ const helperProtocolVersionHeader = 'x-flclash-helper-protocol';
+ final helperProtocolVersion = Platform.isWindows ? '10' : '7';
+ const maxTextScale = 1.4;
+@@ -56,7 +59,7 @@ String _privateSocketPath() {
+         ? Directory.systemTemp.path
+         : runtime;
+   }
+-  return '$base/$appName/${_randomId()}.sock';
++  return '$base/$coreSocketDirectory/${_randomId()}.sock';
+ }
+ 
+ String _randomId() {
+@@ -168,6 +171,7 @@ const shareLinkSchemes = {
+   'socks5h',
+   'anytls',
+   'mierus',
++  'snowlink',
+ };
+ 
+ const stringListEquality = ListEquality<String>();
+diff --git a/lib/common/package.dart b/lib/common/package.dart
+index 6e441d6e..380fb944 100644
+--- a/lib/common/package.dart
++++ b/lib/common/package.dart
+@@ -6,7 +6,7 @@ import 'constant.dart' as constant;
+ 
+ extension PackageInfoExtension on PackageInfo {
+   String get ua => [
+-    '${constant.appName}/v$version',
++    '${constant.userAgentName}/v$version',
+     'clash-verge',
+     'Platform/${Platform.operatingSystem}',
+   ].join(' ');
+diff --git a/lib/common/protocol.dart b/lib/common/protocol.dart
+index 501edf8e..067ac6f6 100644
+--- a/lib/common/protocol.dart
++++ b/lib/common/protocol.dart
+@@ -7,6 +7,10 @@ import 'print.dart';
+ 
+ const protocolSchemes = ['clash', 'clashmeta', 'flclash'];
+ 
++/// The schemes this build claims on the desktop: clash:// stays with the
++/// Clash client installed next to it.
++const desktopProtocolSchemes = ['flclash'];
++
+ /// A user-level desktop entry that claims the schemes for the running binary,
+ /// so an AppImage or a development build is reachable without a packaged
+ /// .desktop file. Rewritten on every launch, like the Windows registry keys.
+diff --git a/lib/common/request.dart b/lib/common/request.dart
+index d36d3c40..726fa75f 100644
+--- a/lib/common/request.dart
++++ b/lib/common/request.dart
+@@ -107,16 +107,12 @@ class Request {
+     }
+   }
+ 
+-  /// Null when this build is current; throws when GitHub cannot be asked.
++  /// Always null in the snowlink build: an upstream release has no snowlink
++  /// outbound, so offering it would replace the Core every snowlink node needs.
+   Future<Map<String, dynamic>?> checkForUpdate(
+     UpdateChannel channel, {
+     required String installedVersion,
+-  }) async {
+-    final release = await newestRelease(channel);
+-    final remote = ReleaseVersion.tryParse(release['tag_name'] as String);
+-    final installed = installedReleaseVersion(installedVersion);
+-    return remote != null && remote > installed ? release : null;
+-  }
++  }) async => null;
+ 
+   Future<Map<String, dynamic>> newestRelease(UpdateChannel channel) {
+     return switch (channel) {
+diff --git a/lib/common/window.dart b/lib/common/window.dart
+index 8437353a..2708d837 100755
+--- a/lib/common/window.dart
++++ b/lib/common/window.dart
+@@ -42,10 +42,10 @@ class Window implements WindowPort {
+   Future<void> init(int version, WindowProps props) async {
+     if (!developerBuild) {
+       if (system.isWindows) {
+-        unawaited(protocol.registerWindows(protocolSchemes));
++        unawaited(protocol.registerWindows(desktopProtocolSchemes));
+       }
+       if (system.isLinux) {
+-        unawaited(protocol.registerLinux(protocolSchemes));
++        unawaited(protocol.registerLinux(desktopProtocolSchemes));
+       }
+     }
+     await desktopWindow.ensureInitialized();
+diff --git a/lib/features/editor/clash_schema.dart b/lib/features/editor/clash_schema.dart
+index c82819e6..9233487b 100644
+--- a/lib/features/editor/clash_schema.dart
++++ b/lib/features/editor/clash_schema.dart
+@@ -420,6 +420,7 @@ const _proxyTypes = [
+   'dns',
+   'reject',
+   'rematch',
++  'snowlink',
+ ];
+ 
+ const _proxyCommon = {
+@@ -715,6 +716,29 @@ const _tlsLayerOpts = {
+ };
+ 
+ const _proxyVariants = <String, Map<String, YamlSchema>>{
++  'snowlink': {
++    ..._server,
++    'udp': _bool,
++    ..._dial,
++    'uri': _str,
++    'key': _str,
++    'ports': _str,
++    'udp-ports': _str,
++    'hop-interval': _str,
++    'hop': _str,
++    'alt-servers': _strList,
++    'sni': _str,
++    'quic-sni': _str,
++    'pin': _str,
++    'client-fingerprint': _clientFingerprint,
++    'udp-mode': YamlSchema.scalar(['auto', 'off', 'tcp', 'force', 'udp']),
++    'up': _str,
++    'down': _str,
++    'hedge': _bool,
++    'split': _bool,
++    'no-padding': _bool,
++    'warmup-bytes': _str,
++  },
+   'ss': {
+     ..._server,
+     'udp': _bool,
+diff --git a/lib/features/editor/generated/concord_tiers.dart b/lib/features/editor/generated/concord_tiers.dart
+index 71626203..49aa64f3 100644
+--- a/lib/features/editor/generated/concord_tiers.dart
++++ b/lib/features/editor/generated/concord_tiers.dart
+@@ -288,6 +288,7 @@ const concordKeyTiers = <String, Map<String, ConcordTier>>{
+     'gost-relay': ConcordTier.t1,
+     'naive': ConcordTier.t1,
+     'easytier': ConcordTier.t1,
++    'snowlink': ConcordTier.t1,
+     'tailscale': ConcordTier.t2,
+     'zerotier': ConcordTier.t2,
+     'sudoku': ConcordTier.t2,
+diff --git a/lib/l10n/l10n.dart b/lib/l10n/l10n.dart
+index 100000c7..98567dbd 100644
+--- a/lib/l10n/l10n.dart
++++ b/lib/l10n/l10n.dart
+@@ -4680,7 +4680,7 @@ abstract class AppLocalizations {
+   /// No description provided for @helperInsecureDirTip.
+   ///
+   /// In en, this message translates to:
+-  /// **'The folder the Helper is copied to (FlClashHelperService under Program Files) can be modified by other accounts, so the Helper service cannot be registered. Check that folder\'s permissions and try again.'**
++  /// **'The folder the Helper is copied to (FlClashSnowlinkHelperService under Program Files) can be modified by other accounts, so the Helper service cannot be registered. Check that folder\'s permissions and try again.'**
+   String get helperInsecureDirTip;
+ 
+   /// No description provided for @tunAuthorizationFailed.
+diff --git a/lib/l10n/l10n_en.dart b/lib/l10n/l10n_en.dart
+index 92a62f12..735e2d49 100644
+--- a/lib/l10n/l10n_en.dart
++++ b/lib/l10n/l10n_en.dart
+@@ -2540,7 +2540,7 @@ class AppLocalizationsEn extends AppLocalizations {
+ 
+   @override
+   String get helperInsecureDirTip =>
+-      'The folder the Helper is copied to (FlClashHelperService under Program Files) can be modified by other accounts, so the Helper service cannot be registered. Check that folder\'s permissions and try again.';
++      'The folder the Helper is copied to (FlClashSnowlinkHelperService under Program Files) can be modified by other accounts, so the Helper service cannot be registered. Check that folder\'s permissions and try again.';
+ 
+   @override
+   String get tunAuthorizationFailed =>
+diff --git a/lib/l10n/l10n_es.dart b/lib/l10n/l10n_es.dart
+index e35641b3..2abd27d1 100644
+--- a/lib/l10n/l10n_es.dart
++++ b/lib/l10n/l10n_es.dart
+@@ -2565,7 +2565,7 @@ class AppLocalizationsEs extends AppLocalizations {
+ 
+   @override
+   String get helperInsecureDirTip =>
+-      'La carpeta a la que se copia el Helper (FlClashHelperService en Program Files) puede ser modificada por otras cuentas, por lo que no se puede registrar el servicio Helper. Revisa los permisos de esa carpeta e inténtalo de nuevo.';
++      'La carpeta a la que se copia el Helper (FlClashSnowlinkHelperService en Program Files) puede ser modificada por otras cuentas, por lo que no se puede registrar el servicio Helper. Revisa los permisos de esa carpeta e inténtalo de nuevo.';
+ 
+   @override
+   String get tunAuthorizationFailed =>
+diff --git a/lib/l10n/l10n_fr.dart b/lib/l10n/l10n_fr.dart
+index be0da479..7cac3d99 100644
+--- a/lib/l10n/l10n_fr.dart
++++ b/lib/l10n/l10n_fr.dart
+@@ -2565,7 +2565,7 @@ class AppLocalizationsFr extends AppLocalizations {
+ 
+   @override
+   String get helperInsecureDirTip =>
+-      'Le dossier où le Helper est copié (FlClashHelperService dans Program Files) peut être modifié par d\'autres comptes, le service Helper ne peut donc pas être enregistré. Vérifiez les autorisations de ce dossier puis réessayez.';
++      'Le dossier où le Helper est copié (FlClashSnowlinkHelperService dans Program Files) peut être modifié par d\'autres comptes, le service Helper ne peut donc pas être enregistré. Vérifiez les autorisations de ce dossier puis réessayez.';
+ 
+   @override
+   String get tunAuthorizationFailed =>
+diff --git a/lib/l10n/l10n_ja.dart b/lib/l10n/l10n_ja.dart
+index 6b56b5d1..0a91a0f3 100644
+--- a/lib/l10n/l10n_ja.dart
++++ b/lib/l10n/l10n_ja.dart
+@@ -2433,7 +2433,7 @@ class AppLocalizationsJa extends AppLocalizations {
+ 
+   @override
+   String get helperInsecureDirTip =>
+-      'Helper のコピー先ディレクトリ（Program Files 内の FlClashHelperService）が他のアカウントから変更可能なため、Helper サービスを登録できません。このディレクトリの権限を確認してからやり直してください。';
++      'Helper のコピー先ディレクトリ（Program Files 内の FlClashSnowlinkHelperService）が他のアカウントから変更可能なため、Helper サービスを登録できません。このディレクトリの権限を確認してからやり直してください。';
+ 
+   @override
+   String get tunAuthorizationFailed => 'TUN を承認できなかったため、今回の実行では TUN を使用しません。';
+diff --git a/lib/l10n/l10n_ko.dart b/lib/l10n/l10n_ko.dart
+index 311bde39..7a66ccc9 100644
+--- a/lib/l10n/l10n_ko.dart
++++ b/lib/l10n/l10n_ko.dart
+@@ -2488,7 +2488,7 @@ class AppLocalizationsKo extends AppLocalizations {
+ 
+   @override
+   String get helperInsecureDirTip =>
+-      'Helper가 복사되는 폴더(Program Files의 FlClashHelperService)를 다른 계정에서 수정할 수 있어 헬퍼 서비스를 등록할 수 없습니다. 해당 폴더의 권한을 확인한 뒤 다시 시도하세요.';
++      'Helper가 복사되는 폴더(Program Files의 FlClashSnowlinkHelperService)를 다른 계정에서 수정할 수 있어 헬퍼 서비스를 등록할 수 없습니다. 해당 폴더의 권한을 확인한 뒤 다시 시도하세요.';
+ 
+   @override
+   String get tunAuthorizationFailed => 'TUN 권한을 받지 못해 이번 실행에서는 TUN을 사용하지 않습니다.';
+diff --git a/lib/l10n/l10n_ru.dart b/lib/l10n/l10n_ru.dart
+index b65d5678..149b1ffd 100644
+--- a/lib/l10n/l10n_ru.dart
++++ b/lib/l10n/l10n_ru.dart
+@@ -2541,7 +2541,7 @@ class AppLocalizationsRu extends AppLocalizations {
+ 
+   @override
+   String get helperInsecureDirTip =>
+-      'Каталог, в который копируется Helper (FlClashHelperService в Program Files), доступен для изменения другим учётным записям, поэтому службу Helper нельзя зарегистрировать. Проверьте права доступа к этому каталогу и повторите попытку.';
++      'Каталог, в который копируется Helper (FlClashSnowlinkHelperService в Program Files), доступен для изменения другим учётным записям, поэтому службу Helper нельзя зарегистрировать. Проверьте права доступа к этому каталогу и повторите попытку.';
+ 
+   @override
+   String get tunAuthorizationFailed =>
+diff --git a/lib/l10n/l10n_zh.dart b/lib/l10n/l10n_zh.dart
+index d050e321..4e48cd3a 100644
+--- a/lib/l10n/l10n_zh.dart
++++ b/lib/l10n/l10n_zh.dart
+@@ -2419,7 +2419,7 @@ class AppLocalizationsZh extends AppLocalizations {
+ 
+   @override
+   String get helperInsecureDirTip =>
+-      'Helper 的副本目录（Program Files 下的 FlClashHelperService）可被其他账号修改，无法注册 Helper 服务。请检查该目录的权限后重试。';
++      'Helper 的副本目录（Program Files 下的 FlClashSnowlinkHelperService）可被其他账号修改，无法注册 Helper 服务。请检查该目录的权限后重试。';
+ 
+   @override
+   String get tunAuthorizationFailed => '虚拟网卡授权失败，本次运行不使用虚拟网卡。';
+diff --git a/lib/models/clash_config.dart b/lib/models/clash_config.dart
+index 883a3802..9348f387 100644
+--- a/lib/models/clash_config.dart
++++ b/lib/models/clash_config.dart
+@@ -225,7 +225,8 @@ extension ProxyExt on Proxy {
+   List<String> get searchFields => [name, type];
+ }
+ 
+-/// The `type` values `adapter.ParseProxy` accepts, in its own order.
++/// The `type` values `adapter.ParseProxy` accepts, in its own order, then
++/// snowlink, which only this build's core has.
+ const customProxyTypes = [
+   'ss',
+   'ssr',
+@@ -255,6 +256,7 @@ const customProxyTypes = [
+   'openvpn',
+   'zerotier',
+   'easytier',
++  'snowlink',
+ ];
+ 
+ /// The standard methods of sing-shadowsocks2, which mihomo's ss adapter
+@@ -513,6 +515,11 @@ extension CustomProxyExt on CustomProxy {
+     'ssh' => const {'server', 'port', 'username'},
+     'mieru' => const {'server', 'transport', 'username', 'password'},
+     'sudoku' => const {'server', 'port', 'key'},
++    'snowlink' =>
++      // A share link says all of it.
++      definition.containsKey('uri')
++          ? const {}
++          : const {'server', 'port', 'key'},
+     'masque' => const {'server', 'port', 'private-key', 'public-key'},
+     'openvpn' => const {'server', 'port', 'ca'},
+     'zerotier' => const {'network'},
+@@ -551,7 +558,7 @@ extension CustomProxyExt on CustomProxy {
+           account: [.authStr, .hysteriaAuth],
+         ),
+         'snell' => const (fields: [.psk], account: [.psk, .userkey]),
+-        'sudoku' => const (fields: [.key], account: [.key]),
++        'sudoku' || 'snowlink' => const (fields: [.key], account: [.key]),
+         'wireguard' => const (
+           fields: [.privateKey, .publicKey],
+           account: [.privateKey, .preSharedKey],
+@@ -747,6 +754,7 @@ extension CustomProxyExt on CustomProxy {
+       'anytls',
+       'masque',
+       'trusttunnel',
++      'snowlink',
+     }.contains(type),
+     ProxyField.servername => type == 'vmess' || type == 'vless',
+     ProxyField.alpn => const {
+@@ -795,6 +803,7 @@ extension CustomProxyExt on CustomProxy {
+       'gost-relay',
+       'anytls',
+       'trusttunnel',
++      'snowlink',
+     }.contains(type),
+     ProxyField.realityPublicKey ||
+     ProxyField.realityShortId ||
+@@ -955,6 +964,7 @@ extension CustomProxyExt on CustomProxy {
+       'masque',
+       'zerotier',
+       'easytier',
++      'snowlink',
+     }.contains(type),
+     ProxyField.interfaceName ||
+     ProxyField.routingMark ||
+diff --git a/linux/CMakeLists.txt b/linux/CMakeLists.txt
+index 06cc6969..d3bf437c 100644
+--- a/linux/CMakeLists.txt
++++ b/linux/CMakeLists.txt
+@@ -4,10 +4,10 @@ project(runner LANGUAGES CXX)
+ 
+ # The name of the executable created for the application. Change this to change
+ # the on-disk name of your application.
+-set(BINARY_NAME "FlClash")
++set(BINARY_NAME "FlClash-Snowlink")
+ # The unique GTK application identifier for this application. See:
+ # https://wiki.gnome.org/HowDoI/ChooseApplicationID
+-set(APPLICATION_ID "com.follow.clash")
++set(APPLICATION_ID "io.github.snowlink.flclash")
+ 
+ # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
+ # versions of CMake.
+diff --git a/linux/packaging/appimage/make_config.yaml b/linux/packaging/appimage/make_config.yaml
+index c57d17b8..ff41393b 100644
+--- a/linux/packaging/appimage/make_config.yaml
++++ b/linux/packaging/appimage/make_config.yaml
+@@ -1,4 +1,4 @@
+-display_name: FlClash
++display_name: FlClash Snowlink
+ 
+ icon: ./assets/images/icon.png
+ 
+@@ -13,7 +13,7 @@ keywords:
+   - Concord
+   - Proxy
+ 
+-generic_name: FlClash
++generic_name: FlClash Snowlink
+ 
+ categories:
+   - Network
+diff --git a/linux/packaging/deb/make_config.yaml b/linux/packaging/deb/make_config.yaml
+index 88f6fff4..aec58508 100644
+--- a/linux/packaging/deb/make_config.yaml
++++ b/linux/packaging/deb/make_config.yaml
+@@ -1,5 +1,5 @@
+-display_name: FlClash
+-package_name: FlClash
++display_name: FlClash Snowlink
++package_name: flclash-snowlink
+ maintainer:
+   name: chen08209
+   email: chen08209@gmail.com
+@@ -17,8 +17,8 @@ dependencies:
+ # its teardown belongs here; the binary is already gone when postrm runs.
+ postuninstall_scripts:
+   - 'case "${1:-}" in remove|purge) ;; *) exit 0 ;; esac'
+-  - 'systemctl disable --now flclash-helper.service >/dev/null 2>&1 || true'
+-  - 'rm -f /etc/systemd/system/flclash-helper.service'
++  - 'systemctl disable --now flclash-snowlink-helper.service >/dev/null 2>&1 || true'
++  - 'rm -f /etc/systemd/system/flclash-snowlink-helper.service'
+   - 'systemctl daemon-reload >/dev/null 2>&1 || true'
+ 
+ supported_mime_type:
+@@ -32,7 +32,7 @@ keywords:
+   - Concord
+   - Proxy
+ 
+-generic_name: FlClash
++generic_name: FlClash Snowlink
+ 
+ categories:
+   - Network
+diff --git a/linux/packaging/rpm/make_config.yaml b/linux/packaging/rpm/make_config.yaml
+index 0180f4d6..fecea57b 100644
+--- a/linux/packaging/rpm/make_config.yaml
++++ b/linux/packaging/rpm/make_config.yaml
+@@ -1,4 +1,4 @@
+-display_name: FlClash
++display_name: FlClash Snowlink
+ 
+ packager: chen08209
+ packagerEmail: chen08209@gmail.com
+@@ -26,8 +26,8 @@ postinstall_scripts:
+ # its teardown belongs here; the binary is already gone when %postun runs.
+ postuninstall_scripts:
+   - '[ "$1" = 0 ] || exit 0'
+-  - 'systemctl disable --now flclash-helper.service >/dev/null 2>&1 || true'
+-  - 'rm -f /etc/systemd/system/flclash-helper.service'
++  - 'systemctl disable --now flclash-snowlink-helper.service >/dev/null 2>&1 || true'
++  - 'rm -f /etc/systemd/system/flclash-snowlink-helper.service'
+   - 'systemctl daemon-reload >/dev/null 2>&1 || true'
+ 
+ supported_mime_type:
+@@ -41,7 +41,7 @@ keywords:
+   - Concord
+   - Proxy
+ 
+-generic_name: FlClash
++generic_name: FlClash Snowlink
+ 
+ group: Applications/Internet
+ 
+diff --git a/linux/runner/my_application.cc b/linux/runner/my_application.cc
+index 4ffde027..8b03c2b9 100644
+--- a/linux/runner/my_application.cc
++++ b/linux/runner/my_application.cc
+@@ -46,11 +46,11 @@ static void my_application_activate(GApplication* application) {
+   if (use_header_bar) {
+     GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
+     gtk_widget_show(GTK_WIDGET(header_bar));
+-    gtk_header_bar_set_title(header_bar, "FlClash");
++    gtk_header_bar_set_title(header_bar, "FlClash Snowlink");
+     gtk_header_bar_set_show_close_button(header_bar, TRUE);
+     gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
+   } else {
+-    gtk_window_set_title(window, "FlClash");
++    gtk_window_set_title(window, "FlClash Snowlink");
+   }
+ 
+   gtk_window_set_default_size(window, 680, 580);
+diff --git a/macos/Runner.xcodeproj/project.pbxproj b/macos/Runner.xcodeproj/project.pbxproj
+index b62598cc..2e68224c 100644
+--- a/macos/Runner.xcodeproj/project.pbxproj
++++ b/macos/Runner.xcodeproj/project.pbxproj
+@@ -527,7 +527,7 @@
+ 				CODE_SIGN_STYLE = Automatic;
+ 				COMBINE_HIDPI_IMAGES = YES;
+ 				INFOPLIST_FILE = Runner/Info.plist;
+-				INFOPLIST_KEY_CFBundleDisplayName = FlClash;
++				INFOPLIST_KEY_CFBundleDisplayName = "FlClash Snowlink";
+ 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+ 				LD_RUNPATH_SEARCH_PATHS = (
+ 					"$(inherited)",
+@@ -661,7 +661,7 @@
+ 				CODE_SIGN_STYLE = Automatic;
+ 				COMBINE_HIDPI_IMAGES = YES;
+ 				INFOPLIST_FILE = Runner/Info.plist;
+-				INFOPLIST_KEY_CFBundleDisplayName = FlClash;
++				INFOPLIST_KEY_CFBundleDisplayName = "FlClash Snowlink";
+ 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+ 				LD_RUNPATH_SEARCH_PATHS = (
+ 					"$(inherited)",
+@@ -684,7 +684,7 @@
+ 				CODE_SIGN_STYLE = Automatic;
+ 				COMBINE_HIDPI_IMAGES = YES;
+ 				INFOPLIST_FILE = Runner/Info.plist;
+-				INFOPLIST_KEY_CFBundleDisplayName = FlClash;
++				INFOPLIST_KEY_CFBundleDisplayName = "FlClash Snowlink";
+ 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+ 				LD_RUNPATH_SEARCH_PATHS = (
+ 					"$(inherited)",
+diff --git a/macos/Runner/Configs/AppInfo.xcconfig b/macos/Runner/Configs/AppInfo.xcconfig
+index 776ce24c..87b9bbf2 100755
+--- a/macos/Runner/Configs/AppInfo.xcconfig
++++ b/macos/Runner/Configs/AppInfo.xcconfig
+@@ -8,7 +8,7 @@
+ PRODUCT_NAME = FlClash
+ 
+ // The application's bundle identifier
+-PRODUCT_BUNDLE_IDENTIFIER = com.follow.clash
++PRODUCT_BUNDLE_IDENTIFIER = io.github.snowlink.flclash
+ 
+ // The copyright displayed in application information
+ PRODUCT_COPYRIGHT = Copyright © 2023 com.follow. All rights reserved.
+diff --git a/macos/packaging/dmg/make_config.yaml b/macos/packaging/dmg/make_config.yaml
+index 1340cad3..0e8408cf 100644
+--- a/macos/packaging/dmg/make_config.yaml
++++ b/macos/packaging/dmg/make_config.yaml
+@@ -1,4 +1,4 @@
+-title: FlClash
++title: FlClash Snowlink
+ contents:
+   - x: 448
+     y: 344
+diff --git a/plugins/setup/setup_hooks/lib/src/artifact_set.dart b/plugins/setup/setup_hooks/lib/src/artifact_set.dart
+index 007f7ba2..219a4880 100644
+--- a/plugins/setup/setup_hooks/lib/src/artifact_set.dart
++++ b/plugins/setup/setup_hooks/lib/src/artifact_set.dart
+@@ -11,7 +11,7 @@ final _log = Logger('artifact_set');
+ 
+ const artifactsDir = 'libclash';
+ const coreName = 'FlClashCore';
+-const helperName = 'FlClashHelperService';
++const helperName = 'FlClashSnowlinkHelperService';
+ const currentName = 'current';
+ const manifestName = 'manifest.json';
+ const _partialName = '.partial';
+diff --git a/services/helper/names.txt b/services/helper/names.txt
+index cc52a458..91388fa2 100644
+--- a/services/helper/names.txt
++++ b/services/helper/names.txt
+@@ -1,5 +1,5 @@
+-HELPER_SERVICE_NAME=FlClashHelperService
+-HELPER_PORT_KEY=SYSTEM\CurrentControlSet\Services\FlClashHelperService\Runtime
++HELPER_SERVICE_NAME=FlClashSnowlinkHelperService
++HELPER_PORT_KEY=SYSTEM\CurrentControlSet\Services\FlClashSnowlinkHelperService\Runtime
+ HELPER_PORT_VALUE=Port
+-HELPER_UNIT_PATH=/etc/systemd/system/flclash-helper.service
+-HELPER_SOCKET_PATH=/run/flclash/helper.sock
++HELPER_UNIT_PATH=/etc/systemd/system/flclash-snowlink-helper.service
++HELPER_SOCKET_PATH=/run/flclash-snowlink/helper.sock
+diff --git a/services/helper/src/service/firewall.rs b/services/helper/src/service/firewall.rs
+index 036fc787..b2292404 100644
+--- a/services/helper/src/service/firewall.rs
++++ b/services/helper/src/service/firewall.rs
+@@ -42,27 +42,27 @@ mod tests {
+     use super::*;
+     use std::io::Error;
+ 
+-    const CORE: &str = r"C:\Program Files\FlClashHelperService\FlClashCore.exe";
++    const CORE: &str = r"C:\Program Files\FlClashSnowlinkHelperService\FlClashCore.exe";
+     const DELETE: [&str; 7] = [
+         "advfirewall",
+         "firewall",
+         "delete",
+         "rule",
+-        "name=FlClashHelperService",
++        "name=FlClashSnowlinkHelperService",
+         "dir=in",
+-        r"program=C:\Program Files\FlClashHelperService\FlClashCore.exe",
++        r"program=C:\Program Files\FlClashSnowlinkHelperService\FlClashCore.exe",
+     ];
+     const ADD: [&str; 10] = [
+         "advfirewall",
+         "firewall",
+         "add",
+         "rule",
+-        "name=FlClashHelperService",
++        "name=FlClashSnowlinkHelperService",
+         "dir=in",
+         "action=allow",
+         "enable=yes",
+         "profile=any",
+-        r"program=C:\Program Files\FlClashHelperService\FlClashCore.exe",
++        r"program=C:\Program Files\FlClashSnowlinkHelperService\FlClashCore.exe",
+     ];
+ 
+     #[test]
+@@ -134,7 +134,7 @@ mod tests {
+     #[test]
+     fn a_rule_of_the_same_name_for_another_program_survives_install_and_uninstall() {
+         let other = rule(&[
+-            "name=FlClashHelperService",
++            "name=FlClashSnowlinkHelperService",
+             "dir=in",
+             "action=block",
+             r"program=C:\other.exe",
+diff --git a/services/helper/src/service/hub.rs b/services/helper/src/service/hub.rs
+index 612c7bb8..dbb5035c 100644
+--- a/services/helper/src/service/hub.rs
++++ b/services/helper/src/service/hub.rs
+@@ -53,7 +53,7 @@ use tokio::sync::Semaphore;
+     all(feature = "windows-service", target_os = "windows"),
+     target_os = "linux"
+ )))]
+-const LISTEN_PORT: u16 = 47890;
++const LISTEN_PORT: u16 = 47891;
+ const MAX_HEADER_BYTES: usize = 16 * 1024;
+ const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
+ const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+@@ -684,7 +684,7 @@ mod tests {
+ 
+     #[tokio::test]
+     async fn ping_returns_running_helper_path_for_verified_core() {
+-        let response = ping_response(Ok(PathBuf::from("FlClashHelperService.exe")));
++        let response = ping_response(Ok(PathBuf::from("FlClashSnowlinkHelperService.exe")));
+ 
+         assert_eq!(response.status(), StatusCode::OK);
+         assert_eq!(
+@@ -693,7 +693,7 @@ mod tests {
+         );
+         assert_eq!(
+             response_bytes(response).await,
+-            Bytes::from_static(b"FlClashHelperService.exe")
++            Bytes::from_static(b"FlClashSnowlinkHelperService.exe")
+         );
+     }
+ 
+@@ -1104,7 +1104,7 @@ mod tests {
+             for (header, value) in [
+                 ("origin", "https://attacker.test"),
+                 ("origin", "null"),
+-                ("host", "attacker.test:47890"),
++                ("host", "attacker.test:47891"),
+             ] {
+                 let response =
+                     handle_request(build_request(method, path, &[(header, value)], None)).await;
+@@ -1116,8 +1116,8 @@ mod tests {
+             }
+         }
+         for host in [
+-            "127.0.0.1:47890",
+-            "localhost:47890",
++            "127.0.0.1:47891",
++            "localhost:47891",
+             env!("HELPER_SERVICE_NAME"),
+         ] {
+             let response =
+@@ -1498,7 +1498,7 @@ mod tests {
+             for (header, value) in [
+                 ("Origin", "https://attacker.test"),
+                 ("Origin", "null"),
+-                ("Host", "attacker.test:47890"),
++                ("Host", "attacker.test:47891"),
+                 ("Host", "127.0.0.1.evil.test"),
+             ] {
+                 let host_line = if header == "Host" {
+diff --git a/services/helper/src/service/linux.rs b/services/helper/src/service/linux.rs
+index 723de7aa..3923edc9 100644
+--- a/services/helper/src/service/linux.rs
++++ b/services/helper/src/service/linux.rs
+@@ -393,14 +393,14 @@ mod tests {
+     #[test]
+     fn unit_names_the_owner_and_the_helper_it_starts() {
+         let unit = unit_contents(
+-            Path::new("/opt/FlClash/FlClashHelperService"),
++            Path::new("/opt/FlClash-Snowlink/FlClashSnowlinkHelperService"),
+             Owner {
+                 uid: 1000,
+                 gid: 1001,
+             },
+         );
+ 
+-        assert!(unit.contains("ExecStart=\"/opt/FlClash/FlClashHelperService\"\n"));
++        assert!(unit.contains("ExecStart=\"/opt/FlClash-Snowlink/FlClashSnowlinkHelperService\"\n"));
+         assert!(unit.contains("Group=1001\n"));
+         assert!(unit.contains("Environment=FLCLASH_HELPER_OWNER_UID=1000\n"));
+         assert!(unit.contains("Environment=FLCLASH_HELPER_OWNER_GID=1001\n"));
+@@ -423,7 +423,7 @@ mod tests {
+     #[test]
+     fn reads_the_owner_back_out_of_an_installed_unit() {
+         let unit = unit_contents(
+-            Path::new("/opt/FlClash/FlClashHelperService"),
++            Path::new("/opt/FlClash-Snowlink/FlClashSnowlinkHelperService"),
+             Owner {
+                 uid: 1000,
+                 gid: 1001,
+diff --git a/services/helper/src/service/owner.rs b/services/helper/src/service/owner.rs
+index 2a1caf3b..c0737d78 100644
+--- a/services/helper/src/service/owner.rs
++++ b/services/helper/src/service/owner.rs
+@@ -262,7 +262,7 @@ mod tests {
+ 
+     #[test]
+     fn finds_the_process_on_the_client_end_of_the_connection() {
+-        let server = address(47890);
++        let server = address(47891);
+         let client = address(50123);
+         let connections = [
+             TcpConnection {
+@@ -287,7 +287,7 @@ mod tests {
+ 
+     #[test]
+     fn finds_nobody_when_the_connection_is_gone_or_unowned() {
+-        let server = address(47890);
++        let server = address(47891);
+         let client = address(50123);
+         let helper_end_only = [TcpConnection {
+             local: server,
+diff --git a/services/helper/src/service/protocol.rs b/services/helper/src/service/protocol.rs
+index 70659a84..7a900de1 100644
+--- a/services/helper/src/service/protocol.rs
++++ b/services/helper/src/service/protocol.rs
+@@ -208,10 +208,10 @@ mod tests {
+     #[test]
+     fn allowed_host_accepts_only_local_authorities() {
+         assert!(is_allowed_host(None));
+-        assert!(is_allowed_host(Some("127.0.0.1:47890")));
+-        assert!(is_allowed_host(Some("localhost:47890")));
++        assert!(is_allowed_host(Some("127.0.0.1:47891")));
++        assert!(is_allowed_host(Some("localhost:47891")));
+         assert!(is_allowed_host(Some(env!("HELPER_SERVICE_NAME"))));
+-        assert!(!is_allowed_host(Some("attacker.test:47890")));
++        assert!(!is_allowed_host(Some("attacker.test:47891")));
+         assert!(!is_allowed_host(Some("127.0.0.1.evil.test")));
+         assert!(!is_allowed_host(Some("[invalid")));
+     }
+diff --git a/test/common/system_test.dart b/test/common/system_test.dart
+index 89293dd0..0cde387d 100644
+--- a/test/common/system_test.dart
++++ b/test/common/system_test.dart
+@@ -364,7 +364,7 @@ void main() {
+ 
+   group('Windows isCurrentHelperCommand', () {
+     const copy =
+-        r'C:\Program Files\FlClashHelperService\FlClashHelperService.exe';
++        r'C:\Program Files\FlClashSnowlinkHelperService\FlClashSnowlinkHelperService.exe';
+     const sid = 'S-1-5-21-1004336348-1177238915-682003330-1001';
+ 
+     test('accepts the registration the Helper install writes', () {
+@@ -374,7 +374,7 @@ void main() {
+       );
+       expect(
+         System.isCurrentHelperCommand(
+-          r'"c:\program files\flclashhelperservice\FlClashHelperService.exe" '
++          r'"c:\program files\flclashsnowlinkhelperservice\FlClashSnowlinkHelperService.exe" '
+           '--owner-sid $sid',
+           copy,
+         ),
+@@ -382,9 +382,9 @@ void main() {
+       );
+       expect(
+         System.isCurrentHelperCommand(
+-          r'C:\Apps\FlClashHelperService\FlClashHelperService.exe '
++          r'C:\Apps\FlClashSnowlinkHelperService\FlClashSnowlinkHelperService.exe '
+               '--owner-sid $sid',
+-          r'C:\Apps\FlClashHelperService\FlClashHelperService.exe',
++          r'C:\Apps\FlClashSnowlinkHelperService\FlClashSnowlinkHelperService.exe',
+         ),
+         isTrue,
+       );
+@@ -393,14 +393,14 @@ void main() {
+     test('rejects one an older Helper left in the app folder', () {
+       expect(
+         System.isCurrentHelperCommand(
+-          r'"C:\Program Files\FlClash\FlClashHelperService.exe"',
++          r'"C:\Program Files\FlClash\FlClashSnowlinkHelperService.exe"',
+           copy,
+         ),
+         isFalse,
+       );
+       expect(
+         System.isCurrentHelperCommand(
+-          r'"C:\Program Files\FlClash\FlClashHelperService.exe" '
++          r'"C:\Program Files\FlClash\FlClashSnowlinkHelperService.exe" '
+           '--owner-sid $sid',
+           copy,
+         ),
+@@ -423,7 +423,7 @@ void main() {
+ 
+   group('Windows windowsHelperRegistered', () {
+     const copy =
+-        r'C:\Program Files\FlClashHelperService\FlClashHelperService.exe';
++        r'C:\Program Files\FlClashSnowlinkHelperService\FlClashSnowlinkHelperService.exe';
+     const sid = 'S-1-5-21-1004336348-1177238915-682003330-1001';
+     bool registered(String? imagePath, {String? helperCopy = copy}) =>
+         System.windowsHelperRegistered(
+@@ -434,7 +434,10 @@ void main() {
+ 
+     test('counts a service an older Helper left as not installed', () {
+       expect(registered('"$copy" --owner-sid $sid'), isTrue);
+-      expect(registered(r'"C:\w\FlClash\FlClashHelperService.exe"'), isFalse);
++      expect(
++        registered(r'"C:\w\FlClash\FlClashSnowlinkHelperService.exe"'),
++        isFalse,
++      );
+       expect(registered('"$copy"'), isFalse);
+     });
+ 
+diff --git a/test/core/desktop/helper_client_test.dart b/test/core/desktop/helper_client_test.dart
+index f95d5e19..5e9650f0 100644
+--- a/test/core/desktop/helper_client_test.dart
++++ b/test/core/desktop/helper_client_test.dart
+@@ -401,7 +401,7 @@ void main() {
+     final adapter = _ResponseAdapter((options) {
+       expect(options.queryParameters, {'coreSha256': _coreSha256});
+       return ResponseBody.fromString(
+-        r'C:\Program Files\FlClash\FlClashHelperService.exe',
++        r'C:\Program Files\FlClash\FlClashSnowlinkHelperService.exe',
+         200,
+         headers: {
+           helperProtocolVersionHeader: [helperProtocolVersion],
+@@ -412,7 +412,7 @@ void main() {
+     final client = _client(
+       adapter,
+       expectedHelperPath: () =>
+-          r'C:\Program Files\FlClash\FlClashHelperService.exe',
++          r'C:\Program Files\FlClash\FlClashSnowlinkHelperService.exe',
+     );
+ 
+     expect(await client.readiness(), HelperReadiness.ready);
+@@ -446,7 +446,7 @@ void main() {
+       );
+       return HelperClient(
+         dio: Dio()..httpClientAdapter = adapter,
+-        baseUrl: 'http://127.0.0.1:47890',
++        baseUrl: 'http://127.0.0.1:47891',
+         expectedHelperPath: () => installed,
+         packagedHelperPath: () => packaged,
+         readCoreSha256: () async => _coreSha256,
+@@ -474,7 +474,7 @@ void main() {
+               },
+             ),
+           ),
+-        baseUrl: 'http://127.0.0.1:47890',
++        baseUrl: 'http://127.0.0.1:47891',
+         expectedHelperPath: () => installed,
+         packagedHelperPath: () => packaged,
+         readCoreSha256: () async => _coreSha256,
+@@ -934,7 +934,7 @@ HelperClient _client(
+   final dio = Dio()..httpClientAdapter = adapter;
+   return HelperClient(
+     dio: dio,
+-    baseUrl: 'http://127.0.0.1:47890',
++    baseUrl: 'http://127.0.0.1:47891',
+     expectedHelperPath: expectedHelperPath ?? () => r'C:\Helper.exe',
+     readCoreSha256: readCoreSha256 ?? () async => _coreSha256,
+   );
+diff --git a/test/core/desktop/lifecycle_test.dart b/test/core/desktop/lifecycle_test.dart
+index f66538a0..4b7778dd 100644
+--- a/test/core/desktop/lifecycle_test.dart
++++ b/test/core/desktop/lifecycle_test.dart
+@@ -1084,7 +1084,7 @@ void main() {
+             type: DioExceptionType.receiveTimeout,
+           ),
+         ),
+-      baseUrl: 'http://127.0.0.1:47890',
++      baseUrl: 'http://127.0.0.1:47891',
+     );
+     final lifecycle = DesktopCoreLifecycle(
+       transport: transport,
+diff --git a/test/lint/length_ratchets.txt b/test/lint/length_ratchets.txt
+index a79f0ff4..31c76410 100644
+--- a/test/lint/length_ratchets.txt
++++ b/test/lint/length_ratchets.txt
+@@ -53,7 +53,7 @@ file-lines test/providers/app_test.dart 682
+ file-lines test/providers/backup_action_test.dart 989
+ file-lines test/providers/clash_providers_action_test.dart 909
+ file-lines test/providers/custom_import_test.dart 1889
+-file-lines test/providers/custom_state_test.dart 1752
++file-lines test/providers/custom_state_test.dart 1753
+ file-lines test/providers/database_test.dart 1245
+ file-lines test/providers/mitm_modules_action_test.dart 1155
+ file-lines test/providers/proxies_action_test.dart 1299
+diff --git a/test/providers/backup_restore_test.dart b/test/providers/backup_restore_test.dart
+index 5eb097a1..70b90a08 100644
+--- a/test/providers/backup_restore_test.dart
++++ b/test/providers/backup_restore_test.dart
+@@ -91,7 +91,7 @@ void main() {
+     );
+     server.listen((request) async {
+       expect(request.method, 'GET');
+-      expect(request.uri.path, client.backupFile);
++      expect(request.uri.path, Uri.encodeFull(client.backupFile));
+       await archive.openRead().pipe(request.response);
+     });
+     final overrides = HttpOverrides.current;
+diff --git a/test/providers/custom_state_test.dart b/test/providers/custom_state_test.dart
+index 532784a3..324ddc1f 100644
+--- a/test/providers/custom_state_test.dart
++++ b/test/providers/custom_state_test.dart
+@@ -41,6 +41,7 @@ Map<String, ({Set<String> top, Set<String> nested})> _parserFunctions() {
+     'parse/gost_relay',
+     'parse/masque',
+     'parse/naive',
++    'parse/snowlink',
+     'parse/ss',
+     'parse/tls',
+     'parse/transport',
+@@ -1147,6 +1148,7 @@ void main() {
+       'ssh': ['parse_ssh'],
+       'mieru': ['parse_mieru'],
+       'easytier': ['easytier'],
++      'snowlink': ['snowlink'],
+       'masque': ['masque'],
+       'openvpn': ['openvpn'],
+       'rematch': ['rematch'],
+@@ -1261,7 +1263,6 @@ void main() {
+     // The rest belong to transports and plugins the core does not have, or
+     // to types it sets aside.
+     expect(ProxyField.values.toSet().difference(checked), {
+-      ProxyField.key,
+       ProxyField.mkcpSeed,
+       ProxyField.mkcpHeader,
+       ProxyField.mekyaUrl,
+diff --git a/test/tool/app_identity_test.dart b/test/tool/app_identity_test.dart
+index b0bc4948..63dca12b 100644
+--- a/test/tool/app_identity_test.dart
++++ b/test/tool/app_identity_test.dart
+@@ -10,7 +10,8 @@ YamlMap _yaml(String path) => loadYaml(_read(path)) as YamlMap;
+ 
+ void main() {
+   test('the app keeps its name', () {
+-    expect(appName, 'FlClash');
++    expect(appName, 'FlClash Snowlink');
++    expect(userAgentName, 'FlClash');
+     final installer = _yaml('windows/packaging/exe/make_config.yaml');
+     expect(
+       installer['display_name'],
+@@ -19,33 +20,37 @@ void main() {
+     );
+   });
+ 
++  // Of its own, so this build installs beside the stock app. packageName stays
++  // the stock one: it is the Android namespace and prefixes the channels.
++  const applicationId = 'io.github.snowlink.flclash';
++  const binary = 'FlClash';
++
+   test('macOS names and labels the bundle as the package', () {
+     expect(
+       _read('macos/Runner/Configs/AppInfo.xcconfig'),
+-      contains('PRODUCT_NAME = $appName\n'),
++      contains('PRODUCT_NAME = $binary\n'),
+     );
+     expect(
+       _read('macos/Runner/Configs/AppInfo.xcconfig'),
+-      contains('PRODUCT_BUNDLE_IDENTIFIER = $packageName\n'),
++      contains('PRODUCT_BUNDLE_IDENTIFIER = $applicationId\n'),
+     );
+     expect(
+-      'INFOPLIST_KEY_CFBundleDisplayName = $appName;'
++      'INFOPLIST_KEY_CFBundleDisplayName = "$appName";'
+           .allMatches(_read('macos/Runner.xcodeproj/project.pbxproj'))
+           .length,
+       3,
+     );
+-    expect(_yaml('build_config.yaml')['core_bundle_id'], '$packageName.core');
++    expect(_yaml('build_config.yaml')['core_bundle_id'], '$applicationId.core');
+     final dmg = _yaml('macos/packaging/dmg/make_config.yaml');
+     expect(dmg['title'], appName);
+     expect(
+       (dmg['contents'] as YamlList).map((item) => item['path']),
+-      contains('$appName.app'),
++      contains('$binary.app'),
+     );
+   });
+ 
+   test('Windows names the installer, folders and data directory', () {
+-    const productDirectory = 'clash';
+-    const binary = appName;
++    const productDirectory = appName;
+     expect(
+       _read('windows/CMakeLists.txt'),
+       contains('set(BINARY_NAME "$binary")'),
+@@ -64,12 +69,12 @@ void main() {
+     expect(installer['app_name'], appName);
+     expect(installer['display_name'], appName);
+     expect(installer['executable_name'], '$binary.exe');
+-    expect(installer['app_id'], '728B3532-C74B-4870-9068-BE70FE12A3E6');
++    expect(installer['app_id'], '5C1E7F0B-6A2D-4E8B-9F3A-0D5B7C2E91A4');
+     expect(installer['install_dir_name'], isNull);
+     expect(
+       _read('windows/packaging/exe/inno_setup.iss'),
+       contains(
+-        r'{userappdata}\com.follow\'
++        r'{userappdata}\io.github.snowlink\'
+         '$productDirectory',
+       ),
+     );
+@@ -78,11 +83,11 @@ void main() {
+   test('Linux installs under the app binary and package names', () {
+     expect(
+       _read('linux/CMakeLists.txt'),
+-      contains('set(BINARY_NAME "$appName")'),
++      contains('set(BINARY_NAME "FlClash-Snowlink")'),
+     );
+     expect(
+       _read('linux/CMakeLists.txt'),
+-      contains('set(APPLICATION_ID "$packageName")'),
++      contains('set(APPLICATION_ID "$applicationId")'),
+     );
+     expect(
+       '"$appName"'.allMatches(_read('linux/runner/my_application.cc')).length,
+@@ -95,7 +100,7 @@ void main() {
+     }
+     expect(
+       _yaml('linux/packaging/deb/make_config.yaml')['package_name'],
+-      appName,
++      'flclash-snowlink',
+     );
+     expect(
+       _yaml('linux/packaging/rpm/make_config.yaml')['package_name'],
+@@ -110,7 +115,7 @@ void main() {
+     );
+     expect(
+       _read('android/app/build.gradle.kts'),
+-      contains('applicationId = "$packageName"'),
++      contains('applicationId = "$applicationId"'),
+     );
+   });
+ }
+diff --git a/windows/packaging/exe/inno_setup.iss b/windows/packaging/exe/inno_setup.iss
+index 14cfd81f..ed2050d8 100644
+--- a/windows/packaging/exe/inno_setup.iss
++++ b/windows/packaging/exe/inno_setup.iss
+@@ -65,7 +65,7 @@ begin
+   AppDir := AddBackslash(ExpandConstant('{app}'));
+   StringChangeEx(AppDir, '''', '''''', True);
+   Exec('powershell.exe',
+-    '-NoProfile -NonInteractive -Command "Get-Process -Name FlClash,FlClashCore,FlClashHelperService -ErrorAction SilentlyContinue | ' +
++    '-NoProfile -NonInteractive -Command "Get-Process -Name FlClash,FlClashCore,FlClashSnowlinkHelperService -ErrorAction SilentlyContinue | ' +
+     'Where-Object { $_.Path -and $_.Path.StartsWith(''' + AppDir + ''', [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force"',
+     '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+ end;
+@@ -75,7 +75,7 @@ var
+   HelperPath: String;
+   ResultCode: Integer;
+ begin
+-  HelperPath := ExpandConstant('{app}\\FlClashHelperService.exe');
++  HelperPath := ExpandConstant('{app}\\FlClashSnowlinkHelperService.exe');
+   if FileExists(HelperPath) then
+   begin
+     Exec(HelperPath, 'uninstall', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+@@ -185,10 +185,10 @@ end;
+ // windows/runner/Runner.rc.
+ procedure RemoveUserData;
+ begin
+-  DelTree(ExpandConstant('{userappdata}\com.follow\clash'), True, True, True);
+-  DelTree(ExpandConstant('{localappdata}\com.follow\clash'), True, True, True);
+-  RemoveDir(ExpandConstant('{userappdata}\com.follow'));
+-  RemoveDir(ExpandConstant('{localappdata}\com.follow'));
++  DelTree(ExpandConstant('{userappdata}\io.github.snowlink\FlClash Snowlink'), True, True, True);
++  DelTree(ExpandConstant('{localappdata}\io.github.snowlink\FlClash Snowlink'), True, True, True);
++  RemoveDir(ExpandConstant('{userappdata}\io.github.snowlink'));
++  RemoveDir(ExpandConstant('{localappdata}\io.github.snowlink'));
+ end;
+ 
+ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+diff --git a/windows/packaging/exe/make_config.yaml b/windows/packaging/exe/make_config.yaml
+index 8e5be640..c9a5425f 100644
+--- a/windows/packaging/exe/make_config.yaml
++++ b/windows/packaging/exe/make_config.yaml
+@@ -1,8 +1,8 @@
+ script_template: inno_setup.iss
+-app_id: 728B3532-C74B-4870-9068-BE70FE12A3E6
+-app_name: FlClash
++app_id: 5C1E7F0B-6A2D-4E8B-9F3A-0D5B7C2E91A4
++app_name: FlClash Snowlink
+ publisher: chen08209
+ publisher_url: https://github.com/concord-net/FlClash
+-display_name: FlClash
++display_name: FlClash Snowlink
+ executable_name: FlClash.exe
+ setup_icon_file: windows\runner\resources\app_icon.ico
+diff --git a/windows/runner/Runner.rc b/windows/runner/Runner.rc
+index 9098eb90..cbe181a4 100644
+--- a/windows/runner/Runner.rc
++++ b/windows/runner/Runner.rc
+@@ -89,13 +89,13 @@ BEGIN
+     BEGIN
+         BLOCK "040904e4"
+         BEGIN
+-            VALUE "CompanyName", "com.follow" "\0"
+-            VALUE "FileDescription", "FlClash" "\0"
++            VALUE "CompanyName", "io.github.snowlink" "\0"
++            VALUE "FileDescription", "FlClash Snowlink" "\0"
+             VALUE "FileVersion", VERSION_AS_STRING "\0"
+             VALUE "InternalName", "clash" "\0"
+             VALUE "LegalCopyright", "Copyright (C) 2025 com.follow. All rights reserved." "\0"
+             VALUE "OriginalFilename", "FlClash.exe" "\0"
+-            VALUE "ProductName", "clash" "\0"
++            VALUE "ProductName", "FlClash Snowlink" "\0"
+             VALUE "ProductVersion", VERSION_AS_STRING "\0"
+         END
+     END
+diff --git a/windows/runner/main.cpp b/windows/runner/main.cpp
+index 7f9cb909..eacbdfc6 100644
+--- a/windows/runner/main.cpp
++++ b/windows/runner/main.cpp
+@@ -70,7 +70,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
+   FlutterWindow window(project);
+   Win32Window::Point origin(10, 10);
+   Win32Window::Size size(1280, 720);
+-  if (!window.Create(L"FlClash", origin, size)) {
++  if (!window.Create(L"FlClash Snowlink", origin, size)) {
+     return EXIT_FAILURE;
+   }
+   window.SetQuitOnClose(true);
+-- 
+2.43.0
+

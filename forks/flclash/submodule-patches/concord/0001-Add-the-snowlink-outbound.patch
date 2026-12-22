@@ -1,0 +1,2824 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: snowlink <snowlink@localhost>
+Date: Tue, 22 Dec 2026 18:42:25 +0000
+Subject: [PATCH] Add the snowlink outbound
+
+The snowlink client is Go. Concord already ships one Go library, the Tailscale node, so the client
+goes into that library behind its own csl_* calls: one Go runtime, one file to package and pin.
+Sockets, name lookups and log lines go through Concord like a Tailscale node's.
+
+snowlink:// links convert to a node that keeps the link whole in uri, and back.
+---
+ Cargo.lock                                |   1 +
+ crates/common/src/outbound.rs             |   5 +-
+ crates/config/src/proxy/parse.rs          |   3 +
+ crates/config/src/proxy/parse/snowlink.rs | 179 ++++++++
+ crates/config/src/proxy/types.rs          |  15 +
+ crates/config/src/share_link/decode.rs    |   1 +
+ crates/config/src/share_link/encode.rs    |  28 ++
+ crates/config/src/share_link/mod.rs       |   2 +
+ crates/config/src/share_link/plain_url.rs |  32 ++
+ crates/config/src/share_link/tests.rs     |  26 ++
+ crates/proxy/Cargo.toml                   |   1 +
+ crates/proxy/src/build.rs                 |   1 +
+ crates/proxy/src/capabilities.rs          |   1 +
+ crates/proxy/src/lib.rs                   |   1 +
+ crates/proxy/src/snowlink.rs              | 312 ++++++++++++++
+ crates/tsnet/go/go.mod                    |   9 +
+ crates/tsnet/go/go.sum                    |  22 +-
+ crates/tsnet/go/snowlink.go               | 385 +++++++++++++++++
+ crates/tsnet/go/snowlink.h                |  63 +++
+ crates/tsnet/go/snowlink_config.go        | 152 +++++++
+ crates/tsnet/go/snowlink_conn.go          | 466 ++++++++++++++++++++
+ crates/tsnet/go/snowlink_test.go          | 230 ++++++++++
+ crates/tsnet/src/lib.rs                   |   1 +
+ crates/tsnet/src/snowlink.rs              | 499 ++++++++++++++++++++++
+ schema/config-schema.json                 |   3 +-
+ xtask/src/layers.rs                       |   1 +
+ 26 files changed, 2429 insertions(+), 10 deletions(-)
+ create mode 100644 crates/config/src/proxy/parse/snowlink.rs
+ create mode 100644 crates/proxy/src/snowlink.rs
+ create mode 100644 crates/tsnet/go/snowlink.go
+ create mode 100644 crates/tsnet/go/snowlink.h
+ create mode 100644 crates/tsnet/go/snowlink_config.go
+ create mode 100644 crates/tsnet/go/snowlink_conn.go
+ create mode 100644 crates/tsnet/go/snowlink_test.go
+ create mode 100644 crates/tsnet/src/snowlink.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 63e453a0..7e01787d 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1439,6 +1439,7 @@ dependencies = [
+  "concord-test-support",
+  "concord-tls",
+  "concord-transport",
++ "concord-tsnet",
+  "crc32fast",
+  "flate2",
+  "futures-util",
+diff --git a/crates/common/src/outbound.rs b/crates/common/src/outbound.rs
+index 589fa62a..eca5a568 100644
+--- a/crates/common/src/outbound.rs
++++ b/crates/common/src/outbound.rs
+@@ -48,6 +48,7 @@ pub enum OutboundKind {
+     ShadowQuic,
+     Naive,
+     EasyTier,
++    Snowlink,
+ }
+ 
+ impl OutboundKind {
+@@ -83,6 +84,7 @@ impl OutboundKind {
+             OutboundKind::ShadowQuic => "ShadowQuic",
+             OutboundKind::Naive => "Naive",
+             OutboundKind::EasyTier => "EasyTier",
++            OutboundKind::Snowlink => "Snowlink",
+         }
+     }
+ 
+@@ -123,7 +125,8 @@ impl OutboundKind {
+             | OutboundKind::Mieru
+             | OutboundKind::AnyTls
+             | OutboundKind::ShadowQuic
+-            | OutboundKind::Naive => false,
++            | OutboundKind::Naive
++            | OutboundKind::Snowlink => false,
+         }
+     }
+ }
+diff --git a/crates/config/src/proxy/parse.rs b/crates/config/src/proxy/parse.rs
+index 1285e31d..80bee963 100644
+--- a/crates/config/src/proxy/parse.rs
++++ b/crates/config/src/proxy/parse.rs
+@@ -11,6 +11,7 @@ use self::tls::{
+ mod easytier;
+ mod masque;
+ mod naive;
++mod snowlink;
+ mod transport;
+ use self::transport::{shadow_tls_opts, smux_opts, transport};
+ mod wireguard;
+@@ -54,6 +55,7 @@ pub const T1_PROXY_TYPES: &[&str] = &[
+     "gost-relay",
+     "naive",
+     "easytier",
++    "snowlink",
+ ];
+ pub const T2_PROXY_TYPES: &[&str] = &["tailscale", "zerotier", "sudoku", "trusttunnel"];
+ 
+@@ -248,6 +250,7 @@ fn parse_typed(
+         "shadowquic" => ProxyKind::ShadowQuic(Box::new(parse_shadowquic(f)?)),
+         "naive" => ProxyKind::Naive(Box::new(naive::parse(f, caps)?)),
+         "easytier" => ProxyKind::EasyTier(Box::new(easytier::parse(f)?)),
++        "snowlink" => ProxyKind::Snowlink(snowlink::parse(f)?),
+         _ => return quarantine(format!("unknown proxy type '{type_name}'")),
+     };
+     Ok((kind, common, smux))
+diff --git a/crates/config/src/proxy/parse/snowlink.rs b/crates/config/src/proxy/parse/snowlink.rs
+new file mode 100644
+index 00000000..321ea252
+--- /dev/null
++++ b/crates/config/src/proxy/parse/snowlink.rs
+@@ -0,0 +1,179 @@
++use serde_json::{Value, json};
++
++use super::super::types::SnowlinkOpts;
++use super::{Fail, R, quarantine};
++use crate::Map;
++use crate::error::ConfigError;
++use crate::lenient::Fields;
++use crate::share_link::snowlink_server;
++
++/// The keys of the snowlink mihomo core. A share link in `uri` says everything by itself, and a
++/// key beside it overrides what the link says.
++pub(super) fn parse(f: &mut Fields<'_>) -> R<SnowlinkOpts> {
++    if !f.string("dialer-proxy")?.is_empty() {
++        return quarantine(
++            "option 'dialer-proxy' is not supported on snowlink, which dials several TLS and QUIC paths of its own",
++        );
++    }
++    let mut config = Map::new();
++    let mut texts = Map::new();
++    for (key, value) in [
++        ("name", f.string("name")?),
++        ("uri", f.string("uri")?),
++        ("server", f.string("server")?),
++        ("ports", f.string("ports")?),
++        ("udp-ports", f.string("udp-ports")?),
++        ("hop-interval", f.string("hop-interval")?),
++        ("key", f.string("key")?),
++        ("sni", f.string("sni")?),
++        ("quic-sni", f.string("quic-sni")?),
++        ("pin", f.string("pin")?),
++        ("client-fingerprint", f.string("client-fingerprint")?),
++        ("udp-mode", f.string("udp-mode")?),
++    ] {
++        if !value.is_empty() {
++            texts.insert(key.into(), Value::String(value));
++        }
++    }
++    let text = |key: &str| texts.get(key).and_then(Value::as_str).unwrap_or_default();
++    let hop = f.string("hop")?;
++    if text("hop-interval").is_empty() && !hop.is_empty() {
++        config.insert("hop-interval".into(), Value::String(hop));
++    }
++
++    let port = f.opt_u16("port")?.unwrap_or_default();
++    let linked = match text("uri") {
++        "" => None,
++        uri => Some(snowlink_server(uri).ok_or_else(|| hard("'uri' is not a snowlink:// link"))?),
++    };
++    let (linked_server, linked_port) = linked.clone().unwrap_or_default();
++    let server = match text("server") {
++        "" => linked_server,
++        server => server.trim_matches(['[', ']']).to_string(),
++    };
++    if server.is_empty() {
++        return Err(hard("missing 'server' or 'uri'"));
++    }
++    if linked.is_none() && text("key").is_empty() {
++        return Err(hard("missing 'key'"));
++    }
++    let shown = [port, first_port(text("ports")), linked_port]
++        .into_iter()
++        .find(|port| *port != 0)
++        .ok_or_else(|| hard("missing 'port'"))?;
++
++    config.append(&mut texts);
++    config.insert("port".into(), json!(port));
++    config.insert("alt-servers".into(), json!(f.strings("alt-servers")?));
++    for key in ["up", "down", "warmup-bytes"] {
++        config.insert(key.into(), json!(f.i32(key)?));
++    }
++    for key in ["hedge", "split", "no-padding"] {
++        config.insert(key.into(), json!(f.boolean(key)?));
++    }
++    Ok(SnowlinkOpts {
++        server,
++        port: shown,
++        udp: f.opt_bool("udp")?.unwrap_or(true),
++        config: Value::Object(config).to_string(),
++    })
++}
++
++fn hard(why: &str) -> Fail {
++    Fail::Hard(ConfigError::new(format!("snowlink: {why}")))
++}
++
++fn first_port(ports: &str) -> u16 {
++    let first = ports.split([',', '-']).next().unwrap_or_default();
++    first.trim().parse().unwrap_or_default()
++}
++
++#[cfg(test)]
++mod tests {
++    #![allow(clippy::unwrap_used, reason = "test code")]
++
++    use serde_json::{Value, json};
++
++    use super::SnowlinkOpts;
++    use crate::proxy::{ProxyKind, ProxyParse};
++    use crate::{Capabilities, parse_proxy};
++
++    fn parse(value: &Value) -> crate::error::Result<ProxyParse> {
++        parse_proxy(value.as_object().unwrap(), &Capabilities::full())
++    }
++
++    fn opts(value: &Value) -> (SnowlinkOpts, Value) {
++        let Ok(ProxyParse::Ok(def)) = parse(value) else {
++            panic!("the node was refused");
++        };
++        assert!(def.ignored.is_empty(), "{:?}", def.ignored);
++        let ProxyKind::Snowlink(opts) = def.kind else {
++            panic!("not snowlink: {:?}", def.kind);
++        };
++        let config = serde_json::from_str(&opts.config).unwrap();
++        (opts, config)
++    }
++
++    #[test]
++    fn a_link_alone_makes_a_node() {
++        let uri = "snowlink://k@[2001:db8::7]:8443?sni=a.example.com#home";
++        let (opts, config) = opts(&json!({"name": "n", "type": "snowlink", "uri": uri}));
++        assert_eq!((opts.server.as_str(), opts.port), ("2001:db8::7", 8443));
++        assert!(opts.udp);
++        assert_eq!(config["uri"], uri);
++        assert_eq!(config["name"], "n");
++    }
++
++    #[test]
++    fn a_link_may_give_its_ports_in_the_query() {
++        let uri = "snowlink://k@a.example.com?ports=8443,443";
++        let (opts, _) = opts(&json!({"name": "n", "type": "snowlink", "uri": uri}));
++        assert_eq!((opts.server.as_str(), opts.port), ("a.example.com", 8443));
++    }
++
++    #[test]
++    fn keys_reach_the_client_and_override_the_link() {
++        let (opts, config) = opts(&json!({
++            "name": "n", "type": "snowlink", "uri": "snowlink://k@a.example.com:443",
++            "server": "b.example.com", "port": 8443, "ports": "8443,2053", "udp-ports": "20000-20100",
++            "hop": "20s", "alt-servers": ["c.example.com"], "key": "other", "sni": "s.example.com",
++            "quic-sni": "q.example.com", "pin": "p", "client-fingerprint": "chrome",
++            "udp-mode": "force", "up": 50, "down": 500, "hedge": true, "split": true,
++            "no-padding": true, "warmup-bytes": 1024, "udp": false,
++        }));
++        assert_eq!((opts.server.as_str(), opts.port), ("b.example.com", 8443));
++        assert!(!opts.udp);
++        for (key, value) in [
++            ("server", json!("b.example.com")),
++            ("port", json!(8443)),
++            ("ports", json!("8443,2053")),
++            ("udp-ports", json!("20000-20100")),
++            ("hop-interval", json!("20s")),
++            ("alt-servers", json!(["c.example.com"])),
++            ("key", json!("other")),
++            ("udp-mode", json!("force")),
++            ("up", json!(50)),
++            ("down", json!(500)),
++            ("split", json!(true)),
++            ("warmup-bytes", json!(1024)),
++        ] {
++            assert_eq!(config[key], value, "{key}");
++        }
++    }
++
++    #[test]
++    fn what_cannot_make_a_node_is_refused() {
++        for node in [
++            json!({"name": "n", "type": "snowlink"}),
++            json!({"name": "n", "type": "snowlink", "uri": "vless://k@a.example.com:443"}),
++            json!({"name": "n", "type": "snowlink", "uri": "snowlink://a.example.com:443"}),
++            json!({"name": "n", "type": "snowlink", "server": "a.example.com", "port": 443}),
++            json!({"name": "n", "type": "snowlink", "server": "a.example.com", "key": "k"}),
++        ] {
++            assert!(parse(&node).is_err(), "{node}");
++        }
++        let node = json!({"name": "n", "type": "snowlink", "uri": "snowlink://k@a.example.com:443",
++            "dialer-proxy": "other"});
++        assert!(matches!(parse(&node), Ok(ProxyParse::Quarantined { .. })));
++    }
++}
+diff --git a/crates/config/src/proxy/types.rs b/crates/config/src/proxy/types.rs
+index ba02e1f1..0b11e948 100644
+--- a/crates/config/src/proxy/types.rs
++++ b/crates/config/src/proxy/types.rs
+@@ -645,6 +645,18 @@ pub struct ShadowQuicOpts {
+     pub max_open_streams: u32,
+ }
+ 
++/// A snowlink node (`snowlink.local/api`); mihomo has no such type.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct SnowlinkOpts {
++    pub server: String,
++    pub port: u16,
++    /// On unless the node says otherwise, unlike the common key.
++    pub udp: bool,
++    /// The node's keys as JSON, for the snowlink client, which reads the share link and checks
++    /// what they say.
++    pub config: String,
++}
++
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct RematchOpts {
+     pub target_rematch_name: Option<String>,
+@@ -678,6 +690,7 @@ pub enum ProxyKind {
+     ShadowQuic(Box<ShadowQuicOpts>),
+     Naive(Box<NaiveOpts>),
+     EasyTier(Box<super::EasyTierOpts>),
++    Snowlink(SnowlinkOpts),
+ }
+ 
+ impl ProxyKind {
+@@ -708,6 +721,7 @@ impl ProxyKind {
+             ProxyKind::ShadowQuic(_) => "shadowquic",
+             ProxyKind::Naive(_) => "naive",
+             ProxyKind::EasyTier(_) => "easytier",
++            ProxyKind::Snowlink(_) => "snowlink",
+         }
+     }
+ 
+@@ -739,6 +753,7 @@ impl ProxyKind {
+             ProxyKind::Ssh(o) => Some((&o.server, o.port)),
+             ProxyKind::ShadowQuic(o) => Some((&o.server, o.port)),
+             ProxyKind::Naive(o) => Some((&o.server, o.port)),
++            ProxyKind::Snowlink(o) => Some((&o.server, o.port)),
+         }
+     }
+ }
+diff --git a/crates/config/src/share_link/decode.rs b/crates/config/src/share_link/decode.rs
+index d6a1ab89..6f4d7fde 100644
+--- a/crates/config/src/share_link/decode.rs
++++ b/crates/config/src/share_link/decode.rs
+@@ -126,6 +126,7 @@ fn decode_line(
+         }
+         "anytls" => plain_url::anytls(line, names, out),
+         "naive+https" | "naive+quic" => plain_url::naive(scheme, line, names, out),
++        "snowlink" => plain_url::snowlink(line, names, out),
+         "mierus" => decode_mieru(line, names, out),
+         _ => {}
+     }
+diff --git a/crates/config/src/share_link/encode.rs b/crates/config/src/share_link/encode.rs
+index 4f0e9c62..f2c2a853 100644
+--- a/crates/config/src/share_link/encode.rs
++++ b/crates/config/src/share_link/encode.rs
+@@ -90,6 +90,9 @@ fn host_port(f: Fields<'_>) -> String {
+ 
+ pub fn encode_share_link(proxy: &Map) -> String {
+     let f = Fields(Some(proxy));
++    if f.str("type") == "snowlink" {
++        return snowlink(f);
++    }
+     if f.str("server").is_empty() {
+         return String::new();
+     }
+@@ -520,6 +523,31 @@ fn naive(f: Fields<'_>) -> String {
+     share_url(scheme, user, &host_port(f), &query, &f.str("name"))
+ }
+ 
++/// A snowlink node is its own link, renamed: the core reads every parameter from `uri`. Keys
++/// beside it override the link, so a node that has any has no single link.
++fn snowlink(f: Fields<'_>) -> String {
++    let uri = f.str("uri");
++    let beside = [
++        "server",
++        "port",
++        "ports",
++        "udp-ports",
++        "key",
++        "sni",
++        "quic-sni",
++        "pin",
++        "udp-mode",
++    ];
++    if super::snowlink_server(&uri).is_none() || beside.iter().any(|key| !f.str(key).is_empty()) {
++        return String::new();
++    }
++    let link = uri.split('#').next().unwrap_or_default();
++    match f.str("name").as_str() {
++        "" => link.to_string(),
++        name => format!("{link}#{}", escape(name, EscapeMode::Fragment)),
++    }
++}
++
+ fn mieru(f: Fields<'_>) -> String {
+     let mut port = f.str("port-range");
+     if port.is_empty() {
+diff --git a/crates/config/src/share_link/mod.rs b/crates/config/src/share_link/mod.rs
+index 98018ec3..f11edb54 100644
+--- a/crates/config/src/share_link/mod.rs
++++ b/crates/config/src/share_link/mod.rs
+@@ -12,6 +12,8 @@ pub use decode::decode_subscription_text as decode_subscription;
+ 
+ pub use decode::decode_subscription_bytes;
+ 
++pub(crate) use plain_url::snowlink_server;
++
+ pub fn decode_link(line: &str) -> Vec<Map> {
+     decode::decode_subscription_text(line).unwrap_or_default()
+ }
+diff --git a/crates/config/src/share_link/plain_url.rs b/crates/config/src/share_link/plain_url.rs
+index 100a9e5d..fc6a9d47 100644
+--- a/crates/config/src/share_link/plain_url.rs
++++ b/crates/config/src/share_link/plain_url.rs
+@@ -84,3 +84,35 @@ pub(super) fn naive(
+     }
+     out.push(map);
+ }
++
++/// The server and first port a `snowlink://` link names, or `None` where it is no such link with
++/// a key, a server and a port.
++pub(crate) fn snowlink_server(uri: &str) -> Option<(String, u16)> {
++    let link = Link::parse(uri.trim())?;
++    let snowlink = uri.trim().split_once("://")?.0;
++    if !snowlink.eq_ignore_ascii_case("snowlink") || link.username().is_empty() {
++        return None;
++    }
++    let port = match link.port.as_str() {
++        "" => link.get("ports").split([',', '-']).next()?.trim(),
++        port => port,
++    };
++    let port = port.parse().ok().filter(|port| *port != 0)?;
++    (!link.host.is_empty()).then(|| (link.host.clone(), port))
++}
++
++/// The whole link is the node: the snowlink client reads its parameters itself.
++pub(super) fn snowlink(line: &str, names: &mut HashMap<String, u32>, out: &mut Vec<Map>) {
++    let (Some((_, port)), Some(link)) = (snowlink_server(line), Link::parse(line.trim())) else {
++        return;
++    };
++    let Some((_, rest)) = line.trim().split_once("://") else {
++        return;
++    };
++    out.push(into_map(json!({
++        "name": unique_name(names, &remarks(&link, &port.to_string())),
++        "type": "snowlink",
++        "uri": format!("snowlink://{rest}"),
++        "udp": true,
++    })));
++}
+diff --git a/crates/config/src/share_link/tests.rs b/crates/config/src/share_link/tests.rs
+index 28846bfa..f83f7449 100644
+--- a/crates/config/src/share_link/tests.rs
++++ b/crates/config/src/share_link/tests.rs
+@@ -778,3 +778,29 @@ fn a_bad_query_pair_is_skipped_or_refuses_the_link_as_mihomo_reads_that_query()
+     assert_eq!(ssr("remarks=bm9kZQ")[0]["name"], "node");
+     assert!(ssr("remarks=bm9kZQ&bad=%zz").is_empty());
+ }
++
++#[test]
++fn a_snowlink_link_is_kept_whole() {
++    let link = "snowlink://k3y@203.0.113.7:443?ports=443,8443&udp=8443&sni=www.example.com&split=1";
++    let mut read = decode_link(&format!("{link}#home%20vps"));
++    assert_eq!(read[0]["name"], "home vps");
++    assert_eq!(read[0]["type"], "snowlink");
++    assert_eq!(read[0]["uri"], format!("{link}#home%20vps"));
++    assert_eq!(read[0]["udp"], true);
++    let node = &mut read[0];
++    node.insert("name".into(), json!("renamed one"));
++    assert_eq!(encode_link(node), format!("{link}#renamed%20one"));
++    node.insert("server".into(), json!("198.51.100.1"));
++    assert_eq!(encode_link(node), "");
++
++    let read = decode_link("SNOWLINK://k3y@[2001:db8::7]:8443");
++    assert_eq!(read[0]["name"], "2001:db8::7:8443");
++    assert_eq!(read[0]["uri"], "snowlink://k3y@[2001:db8::7]:8443");
++    for bad in [
++        "snowlink://nokey.example.com:443",
++        "snowlink://k3y@:443",
++        "snowlink://k3y@a.example.com",
++    ] {
++        assert!(decode_link(bad).is_empty(), "{bad}");
++    }
++}
+diff --git a/crates/proxy/Cargo.toml b/crates/proxy/Cargo.toml
+index 0a2faf79..51b10151 100644
+--- a/crates/proxy/Cargo.toml
++++ b/crates/proxy/Cargo.toml
+@@ -27,6 +27,7 @@ concord-tls = { workspace = true }
+ concord-transport = { workspace = true }
+ concord-quic = { workspace = true }
+ concord-netstack = { workspace = true }
++concord-tsnet = { workspace = true }
+ tokio = { workspace = true, features = ["fs", "net", "time", "io-util", "macros", "rt", "sync"] }
+ tokio-util = { workspace = true }
+ async-trait = { workspace = true }
+diff --git a/crates/proxy/src/build.rs b/crates/proxy/src/build.rs
+index d364fa34..8c8dcd0a 100644
+--- a/crates/proxy/src/build.rs
++++ b/crates/proxy/src/build.rs
+@@ -56,5 +56,6 @@ fn build_kind(def: &ProxyDef, ctx: &BuildCtx) -> Result<Arc<dyn Outbound>, Build
+         ProxyKind::ShadowQuic(opts) => crate::shadowquic::build(def, opts, ctx),
+         ProxyKind::Mieru(opts) => crate::mieru::build(def, opts, ctx),
+         ProxyKind::EasyTier(opts) => crate::easytier::build(def, opts, ctx),
++        ProxyKind::Snowlink(opts) => crate::snowlink::build(def, opts, ctx),
+     }
+ }
+diff --git a/crates/proxy/src/capabilities.rs b/crates/proxy/src/capabilities.rs
+index c896f31c..ae84bbc1 100644
+--- a/crates/proxy/src/capabilities.rs
++++ b/crates/proxy/src/capabilities.rs
+@@ -32,6 +32,7 @@ fn minimal(kind: &str) -> Value {
+         "snell" => json!({"psk": "p"}),
+         "ssh" => json!({"username": "u", "password": "p"}),
+         "mieru" => json!({"transport": "TCP", "username": "u", "password": "p"}),
++        "snowlink" => json!({"key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}),
+         "easytier" => json!({"network-name": "n", "peers": ["tcp://127.0.0.1:1"]}),
+         _ => json!({}),
+     };
+diff --git a/crates/proxy/src/lib.rs b/crates/proxy/src/lib.rs
+index 76fb20c0..c5e7a4e2 100644
+--- a/crates/proxy/src/lib.rs
++++ b/crates/proxy/src/lib.rs
+@@ -31,6 +31,7 @@ mod session_slot;
+ mod shadowquic;
+ mod smux;
+ mod snell;
++mod snowlink;
+ mod socks5;
+ mod ss;
+ mod ssh;
+diff --git a/crates/proxy/src/snowlink.rs b/crates/proxy/src/snowlink.rs
+new file mode 100644
+index 00000000..6615b0f2
+--- /dev/null
++++ b/crates/proxy/src/snowlink.rs
+@@ -0,0 +1,312 @@
++//! The `snowlink` outbound. The protocol's own client runs in the Go library beside the Tailscale
++//! node (`concord-tsnet`); here are its sockets and name lookups, its streams and its lifetime.
++
++use std::future::poll_fn;
++use std::io::{self, Write as _};
++use std::net::{IpAddr, SocketAddr};
++use std::pin::Pin;
++use std::sync::Arc;
++use std::task::{Context, Poll};
++use std::time::Duration;
++
++use async_trait::async_trait;
++use concord_common::packet::PacketBuf;
++use concord_common::waiters::Ticket;
++use concord_common::{
++    Address, BoxStream, DialCx, DialEnv, HostResolver, Initiator, Outbound, OutboundInfo,
++    OutboundKind, PacketSession, RawSocket, SockOpts, SocketFactory, Stream, Tasks,
++};
++use concord_config::proxy::{ProxyDef, SnowlinkOpts};
++use concord_tsnet::snowlink::{Client, Conn, Host, Level, MAX_ADDRESS};
++use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
++use tokio::sync::OnceCell;
++use tokio::time::timeout;
++
++use crate::ctx::{BuildCtx, BuildError, Underlay};
++use crate::node::Egress;
++
++const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
++
++struct Snowlink {
++    info: OutboundInfo,
++    egress: Egress,
++    config: String,
++    underlay: Underlay,
++    tasks: Tasks,
++    client: OnceCell<Arc<Running>>,
++}
++
++/// Stops the client off the runtime: its stop waits for callbacks that may be resolving a name
++/// on it.
++struct Running(Option<Arc<Client>>);
++
++impl Drop for Running {
++    fn drop(&mut self) {
++        let client = self.0.take();
++        std::thread::spawn(move || drop(client));
++    }
++}
++
++impl Running {
++    fn client(&self) -> io::Result<&Arc<Client>> {
++        self.0
++            .as_ref()
++            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))
++    }
++}
++
++/// The client's way out. It outlives the dial that started it, so it holds no more of the
++/// environment than its sockets need.
++struct Sockets {
++    name: Arc<str>,
++    sockets: Arc<dyn SocketFactory>,
++    resolver: Arc<dyn HostResolver>,
++    opts: SockOpts,
++    version: concord_common::IpVersion,
++    ipv6: bool,
++    tasks: Tasks,
++}
++
++impl Host for Sockets {
++    fn prepare_socket(&self, socket: RawSocket, ipv6: bool, dest: &str) -> io::Result<()> {
++        let dest = dest
++            .parse::<SocketAddr>()
++            .ok()
++            .map(|addr| addr.ip())
++            .filter(|ip| !ip.is_unspecified());
++        self.sockets.prepare_foreign(socket, ipv6, dest, &self.opts)
++    }
++
++    fn lookup(&self, host: &str) -> Option<Vec<IpAddr>> {
++        let (resolver, name, version) = (self.resolver.clone(), host.to_string(), self.version);
++        let (done, outcome) = std::sync::mpsc::sync_channel(1);
++        self.tasks.spawn(async move {
++            let lookup = resolver.lookup(&name, version, Initiator::Proxy);
++            let _ = done.send(timeout(LOOKUP_TIMEOUT, lookup).await);
++        });
++        match outcome.recv().ok()? {
++            Ok(Ok(found)) => {
++                let target = Address::Domain(host.into(), 0);
++                let found =
++                    concord_common::outbound::arrange(found, &target, self.version, self.ipv6)
++                        .ok()?;
++                Some(found.v4.into_iter().chain(found.v6).collect())
++            }
++            Ok(Err(err)) => {
++                tracing::warn!("[Snowlink]({}) resolving {host} failed: {err}", self.name);
++                None
++            }
++            Err(_) => None,
++        }
++    }
++
++    fn log(&self, level: Level, line: &str) {
++        match level {
++            Level::Debug => tracing::debug!("[Snowlink]({}) {line}", self.name),
++            Level::Info => tracing::info!("[Snowlink]({}) {line}", self.name),
++            Level::Warn => tracing::warn!("[Snowlink]({}) {line}", self.name),
++        }
++    }
++}
++
++impl Snowlink {
++    fn sockets(&self, env: &DialEnv) -> Sockets {
++        Sockets {
++            name: self.info.name.clone(),
++            sockets: env.sockets.clone(),
++            resolver: self
++                .underlay
++                .outside_mesh()
++                .unwrap_or(env.session_resolver())
++                .clone(),
++            opts: SockOpts {
++                tunnel_udp_buffers: true,
++                ..self.egress.sock_opts(env)
++            },
++            version: self.egress.version(),
++            ipv6: env.ipv6,
++            tasks: self.tasks.clone(),
++        }
++    }
++
++    /// The client, started by the first use. A start that failed is tried again by the next.
++    async fn client(&self, cx: &DialCx<'_>) -> io::Result<Arc<Client>> {
++        let start = || async {
++            let host = Arc::new(self.sockets(self.underlay.env().unwrap_or(cx.env)));
++            let config = self.config.clone();
++            let started = tokio::task::spawn_blocking(move || Client::start(&config, host));
++            let client = started.await.map_err(io::Error::other)??;
++            io::Result::Ok(Arc::new(Running(Some(Arc::new(client)))))
++        };
++        self.client.get_or_try_init(start).await?.client().cloned()
++    }
++}
++
++/// Ready once `conn` opened, within what the dial has left.
++async fn opened(cx: &DialCx<'_>, conn: Conn) -> io::Result<Conn> {
++    let open = poll_fn(|cx| conn.poll_open(cx));
++    match cx.remaining() {
++        Some(wait) => timeout(wait, open)
++            .await
++            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "snowlink connect timed out"))??,
++        None => open.await?,
++    }
++    Ok(conn)
++}
++
++#[async_trait]
++impl Outbound for Snowlink {
++    fn info(&self) -> &OutboundInfo {
++        &self.info
++    }
++
++    async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
++        let client = self.client(cx).await?;
++        let conn = client.stream(&target(dst), cx.remaining())?;
++        Ok(Box::new(SnowStream(opened(cx, conn).await?)))
++    }
++
++    async fn associate(
++        &self,
++        cx: &DialCx<'_>,
++        _hint: &Address,
++    ) -> io::Result<Arc<dyn PacketSession>> {
++        let client = self.client(cx).await?;
++        let conn = client.session(cx.remaining())?;
++        Ok(Arc::new(SnowSession(opened(cx, conn).await?)))
++    }
++
++    fn link_changed(&self) {
++        if let Some(Ok(client)) = self.client.get().map(|running| running.client()) {
++            client.link_changed();
++        }
++    }
++}
++
++fn target(dst: &Address) -> String {
++    match dst {
++        Address::Socket(addr) => addr.to_string(),
++        Address::Domain(host, port) => crate::node::join_host_port(host, *port),
++    }
++}
++
++struct SnowStream(Conn);
++
++impl AsyncRead for SnowStream {
++    fn poll_read(
++        self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        buf: &mut ReadBuf<'_>,
++    ) -> Poll<io::Result<()>> {
++        if buf.remaining() == 0 {
++            return Poll::Ready(Ok(()));
++        }
++        self.0
++            .poll_read(cx, buf.initialize_unfilled())
++            .map_ok(|len| buf.advance(len))
++    }
++}
++
++impl AsyncWrite for SnowStream {
++    fn poll_write(
++        self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++        data: &[u8],
++    ) -> Poll<io::Result<usize>> {
++        self.0.poll_write(cx, data)
++    }
++
++    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        Poll::Ready(Ok(()))
++    }
++
++    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        self.0.shutdown();
++        Poll::Ready(Ok(()))
++    }
++}
++
++impl Stream for SnowStream {}
++
++struct SnowSession(Conn);
++
++impl PacketSession for SnowSession {
++    fn poll_send_with(
++        &self,
++        cx: &mut Context<'_>,
++        ticket: Option<&mut Ticket>,
++        pkt: &mut PacketBuf,
++        dst: &Address,
++    ) -> Poll<io::Result<()>> {
++        let mut text = [0u8; MAX_ADDRESS];
++        let mut rest = text.as_mut_slice();
++        let written = match dst {
++            Address::Domain(host, port) if host.contains(':') => write!(rest, "[{host}]:{port}"),
++            dst => write!(rest, "{dst}"),
++        };
++        if let Err(err) = written {
++            return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidInput, err)));
++        }
++        let len = MAX_ADDRESS - rest.len();
++        let to = text.get(..len).unwrap_or_default();
++        self.0.poll_send(cx, ticket, pkt.as_slice(), to)
++    }
++
++    fn poll_recv(&self, cx: &mut Context<'_>, buf: &mut PacketBuf) -> Poll<io::Result<Address>> {
++        let mut from = [0u8; MAX_ADDRESS];
++        buf.clear();
++        let polled = self.0.poll_recv(cx, buf.spare_mut(), &mut from);
++        polled.map(|taken| {
++            let (len, from_len) = taken?;
++            buf.advance(len);
++            let from = std::str::from_utf8(from.get(..from_len).unwrap_or_default());
++            from.ok().and_then(sender).ok_or_else(|| {
++                io::Error::new(io::ErrorKind::InvalidData, "snowlink: bad datagram sender")
++            })
++        })
++    }
++}
++
++fn sender(text: &str) -> Option<Address> {
++    if let Ok(addr) = text.parse::<SocketAddr>() {
++        return Some(addr.into());
++    }
++    let (host, port) = text.rsplit_once(':')?;
++    Some(Address::Domain(host.into(), port.parse().ok()?))
++}
++
++pub(crate) fn build(
++    def: &ProxyDef,
++    opts: &SnowlinkOpts,
++    ctx: &BuildCtx,
++) -> Result<Arc<dyn Outbound>, BuildError> {
++    let egress = Egress::new(&def.name, &def.common);
++    Ok(Arc::new(Snowlink {
++        info: egress.info(OutboundKind::Snowlink, &opts.server, opts.port, opts.udp),
++        egress,
++        config: opts.config.clone(),
++        underlay: ctx.underlay.clone(),
++        tasks: ctx.tasks.clone(),
++        client: OnceCell::new(),
++    }))
++}
++
++#[cfg(test)]
++mod tests {
++    #![allow(clippy::unwrap_used, reason = "test code")]
++
++    use super::*;
++
++    #[test]
++    fn a_sender_is_an_address_or_a_name() {
++        assert_eq!(
++            sender("[2001:db8::7]:53"),
++            Some(Address::Socket("[2001:db8::7]:53".parse().unwrap()))
++        );
++        assert_eq!(
++            sender("a.example.com:53"),
++            Some(Address::Domain("a.example.com".into(), 53))
++        );
++        assert_eq!(sender("a.example.com"), None);
++    }
++}
+diff --git a/crates/tsnet/go/go.mod b/crates/tsnet/go/go.mod
+index 595a5be6..387067ef 100644
+--- a/crates/tsnet/go/go.mod
++++ b/crates/tsnet/go/go.mod
+@@ -11,6 +11,12 @@ require (
+ 	golang.org/x/net v0.62.0
+ )
+ 
++require (
++	github.com/andybalholm/brotli v1.0.6 // indirect
++	github.com/apernet/quic-go v0.63.1-0.20261004180939-a10df75c260c // indirect
++	github.com/refraction-networking/utls v1.8.2 // indirect
++)
++
+ require (
+ 	filippo.io/edwards25519 v1.2.0 // indirect
+ 	github.com/akutz/memconn v0.1.0 // indirect
+@@ -63,6 +69,9 @@ require (
+ 	golang.org/x/time v0.16.0 // indirect
+ 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect
+ 	golang.zx2c4.com/wireguard/windows v1.0.1 // indirect
++	snowlink.local v0.0.0
+ )
+ 
+ replace github.com/sagernet/tailscale => ../../../vendor/tailscale
++
++replace snowlink.local => ../../../../../../..
+diff --git a/crates/tsnet/go/go.sum b/crates/tsnet/go/go.sum
+index b2f4649c..816d84d1 100644
+--- a/crates/tsnet/go/go.sum
++++ b/crates/tsnet/go/go.sum
+@@ -4,14 +4,16 @@ github.com/akutz/memconn v0.1.0 h1:NawI0TORU4hcOMsMr11g7vwlCdkYeLKXBcxWu2W/P8A=
+ github.com/akutz/memconn v0.1.0/go.mod h1:Jo8rI7m0NieZyLI5e2CDlRdRqRRB4S7Xp77ukDjH+Fw=
+ github.com/alexbrainman/sspi v0.0.0-20250919150558-7d374ff0d59e h1:4dAU9FXIyQktpoUAgOJK3OTFc/xug0PCXYCqU0FgDKI=
+ github.com/alexbrainman/sspi v0.0.0-20250919150558-7d374ff0d59e/go.mod h1:cEWa1LVoE5KvSD9ONXsZrj0z6KqySlCCNKHlLzbqAt4=
++github.com/andybalholm/brotli v1.0.6 h1:Yf9fFpf49Zrxb9NlQaluyE92/+X7UVHlhMNJN2sxfOI=
++github.com/andybalholm/brotli v1.0.6/go.mod h1:fO7iG3H7G2nSZ7m0zPUDn85XEX2GTukHGRSepvi9Eig=
++github.com/apernet/quic-go v0.63.1-0.20261004180939-a10df75c260c h1:cxK8qTA0YCsj68A7zLYDCfPgMTOyt3ePkHh+oXEmYU0=
++github.com/apernet/quic-go v0.63.1-0.20261004180939-a10df75c260c/go.mod h1:J7UZVOMF2M1LiE3iiUZWPuy8YCPAcLJOwVURrfJCvc0=
+ github.com/cilium/ebpf v0.22.0 h1:v2ktp0roffpMOj2MMf3idtCQZOsAoC4BJbAJN+ke2bY=
+ github.com/cilium/ebpf v0.22.0/go.mod h1:CDzZbe2hC5JjlDC+CY3KFCzlYwN4gbxppYM+Z10bQt4=
+ github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
+ github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
+ github.com/coreos/go-iptables v0.8.0 h1:MPc2P89IhuVpLI7ETL/2tx3XZ61VeICZjYqDEgNsPRc=
+ github.com/coreos/go-iptables v0.8.0/go.mod h1:Qe8Bv2Xik5FyTXwgIbLAnv2sWSBmvWdFETJConOQ//Q=
+-github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
+-github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
+ github.com/dblohm7/wingoes v0.0.0-20260526185140-fb298caac7ca h1:h1Awca4lQOspNR/2eeo04Ricn5NixDX9mb17WSAgLhQ=
+ github.com/dblohm7/wingoes v0.0.0-20260526185140-fb298caac7ca/go.mod h1:2TGl1jRJrRpbzykmg7asHm3h08TqutUgQqY5v9k/g3c=
+ github.com/florianl/go-nfqueue/v2 v2.1.0 h1:Fywt30TY/evxyDySpXjxQ1jsRW7nQbLpOhELqpr4068=
+@@ -58,8 +60,10 @@ github.com/nfnt/resize v0.0.0-20180221191011-83c6a9932646 h1:zYyBkD/k9seD2A7fsi6
+ github.com/nfnt/resize v0.0.0-20180221191011-83c6a9932646/go.mod h1:jpp1/29i3P1S/RLdc7JQKbRpFeM1dOBd8T9ki5s+AY8=
+ github.com/pires/go-proxyproto v0.15.0 h1:dTshmNbFm/D+0+sbrxUuddPOZ5Y0B7c5NhtsBkm6LqI=
+ github.com/pires/go-proxyproto v0.15.0/go.mod h1:OXsCrKwrK2tXS9YrI5tkHx5xaQlO8FH3lFW76orFh24=
+-github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
+-github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
++github.com/quic-go/go-ossfuzz-seeds v0.1.0 h1:APacT+iIaNF6fd8AGEiN3bT/Jtkd2jz4v4TzM7MFjy0=
++github.com/quic-go/go-ossfuzz-seeds v0.1.0/go.mod h1:3IOHRbJIc+L6YKMwfDtJAM9Vj9k0YY4muhuyUYk5tbk=
++github.com/refraction-networking/utls v1.8.2 h1:j4Q1gJj0xngdeH+Ox/qND11aEfhpgoEvV+S9iJ2IdQo=
++github.com/refraction-networking/utls v1.8.2/go.mod h1:jkSOEkLqn+S/jtpEHPOsVv/4V4EVnelwbMQl4vCWXAM=
+ github.com/safchain/ethtool v0.7.0 h1:rlJzfDetsVvT61uz8x1YIcFn12akMfuPulHtZjtb7Is=
+ github.com/safchain/ethtool v0.7.0/go.mod h1:MenQKEjXdfkjD3mp2QdCk8B/hwvkrlOTm/FD4gTpFxQ=
+ github.com/sagernet/fswatch v0.1.2 h1:/TT7k4mkce1qFPxamLO842WjqBgbTBiXP2mlUjp9PFk=
+@@ -76,8 +80,8 @@ github.com/sagernet/sing-tun v0.9.7-0.20261206005929-95b95fdbf4fc h1:z6yi2hJ54+k
+ github.com/sagernet/sing-tun v0.9.7-0.20261206005929-95b95fdbf4fc/go.mod h1:4zbFh2PyjeJikVCvcjdOC+wL71Jg6Kw+z5OKrLRdfOk=
+ github.com/sagernet/wireguard-go v0.0.8-0.20261126003404-5825d8004736 h1:bP68vtdOj/5AEk9+ZmebAXjUQDk4I/DDvq5PHD3P8z8=
+ github.com/sagernet/wireguard-go v0.0.8-0.20261126003404-5825d8004736/go.mod h1:oFNUuxfcUjcOOiWvQ5UeEAd2eA+TEnTWH636gQOVH3o=
+-github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=
+-github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
++github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
++github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
+ github.com/tailscale/certstore v0.1.1-0.20260409135935-3638fb84b77d h1:JcGKBZAL7ePLwOhUdN8qGQZlP5GueEiIZwY7R62pejE=
+ github.com/tailscale/certstore v0.1.1-0.20260409135935-3638fb84b77d/go.mod h1:XrBNfAFN+pwoWuksbFS9Ccxnopa15zJGgXRFN90l3K4=
+ github.com/tailscale/go-winio v0.0.0-20231025203758-c4f33415bf55 h1:Gzfnfk2TWrk8Jj4P4c1a3CtQyMaTVCznlkLZI++hok4=
+@@ -97,6 +101,10 @@ github.com/vishvananda/netns v0.0.5 h1:DfiHV+j8bA32MFM7bfEunvT8IAqQ/NzSJHtcmW5zd
+ github.com/vishvananda/netns v0.0.5/go.mod h1:SpkAiCQRtJ6TvvxPnOSyH3BMl6unz3xZlaprSwhNNJM=
+ github.com/x448/float16 v0.8.4 h1:qLwI1I70+NjRFUR3zs1JPUCgaCXSh3SW62uAKT1mSBM=
+ github.com/x448/float16 v0.8.4/go.mod h1:14CWIYCyZA/cWjXOioeEpHeN/83MdbZDRQHoFcYsOfg=
++go.uber.org/mock v0.5.2 h1:LbtPTcP8A5k9WPXj54PPPbjcI4Y6lhyOZXn+VS7wNko=
++go.uber.org/mock v0.5.2/go.mod h1:wLlUxC2vVTPTaE3UD51E0BGOAElKrILxhVSDYQLld5o=
++go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
++go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
+ go4.org/mem v0.0.0-20240501181205-ae6ca9944745 h1:Tl++JLUCe4sxGu8cTpDzRLd3tN7US4hOxG5YpKCzkek=
+ go4.org/mem v0.0.0-20240501181205-ae6ca9944745/go.mod h1:reUoABIJ9ikfM5sgtSF3Wushcza7+WeD01VB9Lirh3g=
+ go4.org/netipx v0.0.0-20260823151212-3075585bcbeb h1:XBM4hvfwGAttkkiTIFfeigdfcL1xIfdKXqFdgiHGtDs=
+@@ -129,7 +137,5 @@ golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 h1:B82qJJgjvYKsXS9jeu
+ golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2/go.mod h1:deeaetjYA+DHMHg+sMSMI58GrEteJUUzzw7en6TJQcI=
+ golang.zx2c4.com/wireguard/windows v1.0.1 h1:eOxiDVbywPC+ZQqvdCK7x+ZwWXKbYv50TtH8ysFIbw8=
+ golang.zx2c4.com/wireguard/windows v1.0.1/go.mod h1:+fbT3FFdX4zzYDLwJh5+HPEcNN/3HyNdzhNSVsQM+zs=
+-gopkg.in/yaml.v3 v3.0.1 h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=
+-gopkg.in/yaml.v3 v3.0.1/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
+ software.sslmate.com/src/go-pkcs12 v0.7.3 h1:JBQD3FDqYjTeyDAeZQklj2ar88ykBLtALloPJHyAauU=
+ software.sslmate.com/src/go-pkcs12 v0.7.3/go.mod h1:Qiz0EyvDRJjjxGyUQa2cCNZn/wMyzrRJ/qcDXOQazLI=
+diff --git a/crates/tsnet/go/snowlink.go b/crates/tsnet/go/snowlink.go
+new file mode 100644
+index 00000000..1e5d259c
+--- /dev/null
++++ b/crates/tsnet/go/snowlink.go
+@@ -0,0 +1,385 @@
++package main
++
++/*
++#include <stdlib.h>
++#include "snowlink.h"
++*/
++import "C"
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"net"
++	"net/netip"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"syscall"
++	"time"
++	"unsafe"
++
++	snowlink "snowlink.local/api"
++)
++
++const (
++	slWarmUp = 15 * time.Second
++	// slDial bounds an open the caller gave no limit.
++	slDial = 30 * time.Second
++)
++
++// slClient is one snowlink node: the protocol's own client, whose sockets and name lookups go
++// through Concord.
++type slClient struct {
++	cb     *C.csl_callbacks
++	gate   *gate
++	client *snowlink.Client
++	ctx    context.Context
++	cancel context.CancelFunc
++}
++
++type slConn interface {
++	status() error
++	close()
++}
++
++type slEntry struct {
++	conn   slConn
++	cancel context.CancelFunc
++}
++
++var (
++	slClients sync.Map // int64 -> *slClient
++	slConns   sync.Map // int64 -> *slEntry
++	slNext    atomic.Int64
++)
++
++func newSlClient(cb *C.csl_callbacks, raw []byte) (*slClient, error) {
++	var options slOptions
++	if err := json.Unmarshal(raw, &options); err != nil {
++		return nil, err
++	}
++	cfg, err := options.config()
++	if err != nil {
++		return nil, err
++	}
++	c := &slClient{cb: cb, gate: newGate()}
++	c.ctx, c.cancel = context.WithCancel(context.Background())
++	cfg.DialContext = c.dial
++	cfg.ListenPacket = c.listenPacket
++	cfg.Resolver = c.lookup
++	cfg.Logf = c.logf
++	if c.client, err = snowlink.NewClient(cfg); err != nil {
++		c.cancel()
++		return nil, err
++	}
++	go func() {
++		ctx, cancel := context.WithTimeout(c.ctx, slWarmUp)
++		defer cancel()
++		if err := c.client.Start(ctx); err != nil {
++			c.logf("D warm-up: %v", err)
++		}
++	}()
++	return c, nil
++}
++
++func (c *slClient) control(network, address string, raw syscall.RawConn) error {
++	family := C.int32_t(4)
++	if strings.HasSuffix(network, "6") {
++		family = 6
++	}
++	var prepared error
++	err := raw.Control(func(fd uintptr) {
++		if !c.gate.enter() {
++			prepared = net.ErrClosed
++			return
++		}
++		defer c.gate.leave()
++		addr, length := cstr(address)
++		if rc := C.csl_call_prepare(c.cb, C.int64_t(fd), family, addr, length); rc != 0 {
++			prepared = fmt.Errorf("concord: preparing a socket for %q failed (%d)", address, rc)
++		}
++	})
++	if err != nil {
++		return err
++	}
++	return prepared
++}
++
++func (c *slClient) dial(ctx context.Context, network, address string) (net.Conn, error) {
++	d := net.Dialer{Timeout: slDial, KeepAlive: 30 * time.Second, Control: c.control}
++	return d.DialContext(ctx, network, address)
++}
++
++func (c *slClient) listenPacket(ctx context.Context, network, address string) (net.PacketConn, error) {
++	lc := net.ListenConfig{Control: c.control}
++	return lc.ListenPacket(ctx, network, address)
++}
++
++func (c *slClient) lookup(ctx context.Context, host string) ([]netip.Addr, error) {
++	host = strings.Trim(strings.TrimSpace(host), "[]")
++	if addr, err := netip.ParseAddr(host); err == nil {
++		return []netip.Addr{addr.Unmap()}, nil
++	}
++	type answer struct {
++		addrs []netip.Addr
++		err   error
++	}
++	// The callback blocks, and ctx may end first.
++	done := make(chan answer, 1)
++	go func() {
++		addrs, err := c.lookupBlocking(host)
++		done <- answer{addrs, err}
++	}()
++	select {
++	case found := <-done:
++		return found.addrs, found.err
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	}
++}
++
++func (c *slClient) lookupBlocking(host string) ([]netip.Addr, error) {
++	if !c.gate.enter() {
++		return nil, net.ErrClosed
++	}
++	defer c.gate.leave()
++	name, nameLen := cstr(host)
++	out := make([]byte, 4096)
++	n := C.csl_call_lookup(c.cb, name, nameLen, (*C.char)(unsafe.Pointer(unsafe.SliceData(out))), C.size_t(len(out)))
++	if n < 0 || int(n) > len(out) {
++		return nil, fmt.Errorf("concord could not resolve %s", host)
++	}
++	var addrs []netip.Addr
++	for _, line := range strings.Fields(string(out[:n])) {
++		if addr, err := netip.ParseAddr(line); err == nil {
++			addrs = append(addrs, addr.Unmap())
++		}
++	}
++	if len(addrs) == 0 {
++		return nil, fmt.Errorf("%s has no address", host)
++	}
++	return addrs, nil
++}
++
++// logf takes the client's lines, whose first letter is their level.
++func (c *slClient) logf(format string, args ...any) {
++	level := C.int32_t(C.CSL_LOG_DEBUG)
++	if len(format) > 2 && format[1] == ' ' {
++		switch format[0] {
++		case 'E', 'W':
++			level = C.CSL_LOG_WARN
++		case 'I':
++			level = C.CSL_LOG_INFO
++		}
++		format = format[2:]
++	}
++	if !c.gate.enter() {
++		return
++	}
++	defer c.gate.leave()
++	text, length := cstr(fmt.Sprintf(format, args...))
++	C.csl_call_log(c.cb, level, text, length)
++}
++
++func (c *slClient) readyFor(conn int64) func(int32) {
++	return func(directions int32) {
++		if !c.gate.enter() {
++			return
++		}
++		defer c.gate.leave()
++		C.csl_call_ready(c.cb, C.int64_t(conn), C.int32_t(directions))
++	}
++}
++
++// open registers conn under the id its caller chose, unique in the process, and starts it.
++func (c *slClient) open(id int64, datagram bool, target string, timeout time.Duration) {
++	ctx, cancel := context.WithTimeout(c.ctx, timeout)
++	ready := c.readyFor(id)
++	if datagram {
++		session := newSlSession(ready)
++		slConns.Store(id, &slEntry{session, cancel})
++		go session.run(func() (packetConn, error) {
++			defer cancel()
++			return c.client.ListenUDP(ctx)
++		})
++		return
++	}
++	stream := newSlStream(ready)
++	slConns.Store(id, &slEntry{stream, cancel})
++	go stream.run(func() (net.Conn, error) {
++		defer cancel()
++		return c.client.DialTCP(ctx, target)
++	})
++}
++
++func (c *slClient) stop() {
++	c.cancel()
++	_ = c.client.Close()
++	c.gate.close()
++}
++
++func slResult(n int, err error) C.int64_t {
++	switch {
++	case err == nil:
++		return C.int64_t(n)
++	case errors.Is(err, errAgain):
++		return C.CSL_AGAIN
++	case errors.Is(err, io.EOF):
++		return 0
++	}
++	return C.CSL_FAILED
++}
++
++func slConnOf(id C.int64_t) slConn {
++	if entry, ok := slConns.Load(int64(id)); ok {
++		return entry.(*slEntry).conn
++	}
++	return nil
++}
++
++//export csl_abi_version
++func csl_abi_version() C.int32_t { return C.CSL_ABI_VERSION }
++
++// csl_start makes a client from a JSON config (slOptions) and returns its handle, or -1 with the
++// reason in why, whose capacity *why_len gives. It opens its first connections in the background.
++//
++//export csl_start
++func csl_start(config *C.char, length C.size_t, cb *C.csl_callbacks, why *C.char, whyLen *C.size_t) C.int64_t {
++	c, err := newSlClient(cb, C.GoBytes(unsafe.Pointer(config), C.int(length)))
++	if err != nil {
++		*whyLen = C.size_t(copy(unsafe.Slice((*byte)(unsafe.Pointer(why)), int(*whyLen)), err.Error()))
++		return -1
++	}
++	handle := slNext.Add(1)
++	slClients.Store(handle, c)
++	return C.int64_t(handle)
++}
++
++// csl_open starts opening a stream to target ("host:port"), or a datagram session. id is the
++// caller's, unique in the process; csl_status says when it opened. 0, or -1 when the client is
++// gone.
++//
++//export csl_open
++func csl_open(handle, id C.int64_t, kind C.int32_t, target *C.char, length C.size_t, timeoutMs C.int64_t) C.int32_t {
++	c, ok := slClients.Load(int64(handle))
++	if !ok {
++		return -1
++	}
++	timeout := slDial
++	if timeoutMs > 0 {
++		timeout = time.Duration(timeoutMs) * time.Millisecond
++	}
++	c.(*slClient).open(int64(id), kind == C.CSL_DATAGRAM, C.GoStringN(target, C.int(length)), timeout)
++	return 0
++}
++
++// csl_status is 0 once the conn opened and CSL_AGAIN (ready as CSL_WRITE) while it is opening.
++// On CSL_FAILED it writes why, whose capacity *why_len gives.
++//
++//export csl_status
++func csl_status(id C.int64_t, why *C.char, whyLen *C.size_t) C.int64_t {
++	err := net.ErrClosed
++	if conn := slConnOf(id); conn != nil {
++		err = conn.status()
++	}
++	code := slResult(0, err)
++	if code == C.CSL_FAILED {
++		*whyLen = C.size_t(copy(unsafe.Slice((*byte)(unsafe.Pointer(why)), int(*whyLen)), err.Error()))
++	}
++	return code
++}
++
++// csl_read returns how much it copied; 0 is the end of a stream.
++//
++//export csl_read
++func csl_read(id C.int64_t, buf *C.uint8_t, capacity C.size_t) C.int64_t {
++	stream, ok := slConnOf(id).(*slStream)
++	if !ok {
++		return C.CSL_FAILED
++	}
++	return slResult(stream.read(unsafe.Slice((*byte)(buf), int(capacity))))
++}
++
++// csl_write returns how much it took.
++//
++//export csl_write
++func csl_write(id C.int64_t, buf *C.uint8_t, length C.size_t) C.int64_t {
++	stream, ok := slConnOf(id).(*slStream)
++	if !ok {
++		return C.CSL_FAILED
++	}
++	return slResult(stream.write(unsafe.Slice((*byte)(buf), int(length))))
++}
++
++// csl_shutdown ends a stream's write direction once what csl_write took has left.
++//
++//export csl_shutdown
++func csl_shutdown(id C.int64_t) {
++	if stream, ok := slConnOf(id).(*slStream); ok {
++		stream.shutdown()
++	}
++}
++
++// csl_recv takes one datagram and writes its sender as "host:port" to from, whose capacity
++// *from_len gives.
++//
++//export csl_recv
++func csl_recv(id C.int64_t, buf *C.uint8_t, capacity C.size_t, from *C.char, fromLen *C.size_t) C.int64_t {
++	session, ok := slConnOf(id).(*slSession)
++	if !ok {
++		return C.CSL_FAILED
++	}
++	n, addr, err := session.read(unsafe.Slice((*byte)(buf), int(capacity)))
++	if err != nil {
++		if errors.Is(err, io.EOF) {
++			return C.CSL_FAILED
++		}
++		return slResult(0, err)
++	}
++	*fromLen = C.size_t(copy(unsafe.Slice((*byte)(unsafe.Pointer(from)), int(*fromLen)), addr))
++	return C.int64_t(n)
++}
++
++// csl_send takes one whole datagram for to ("host:port").
++//
++//export csl_send
++func csl_send(id C.int64_t, buf *C.uint8_t, length C.size_t, to *C.char, toLen C.size_t) C.int64_t {
++	session, ok := slConnOf(id).(*slSession)
++	if !ok {
++		return C.CSL_FAILED
++	}
++	return slResult(session.write(unsafe.Slice((*byte)(buf), int(length)), C.GoStringN(to, C.int(toLen))))
++}
++
++// csl_close forgets a conn. What csl_write took still leaves.
++//
++//export csl_close
++func csl_close(id C.int64_t) {
++	if entry, ok := slConns.LoadAndDelete(int64(id)); ok {
++		entry := entry.(*slEntry)
++		entry.cancel()
++		entry.conn.close()
++	}
++}
++
++// csl_link_changed drops the client's connections and opens new ones: the device's network
++// changed under them.
++//
++//export csl_link_changed
++func csl_link_changed(handle C.int64_t) {
++	if c, ok := slClients.Load(int64(handle)); ok {
++		go c.(*slClient).client.ResetNetwork()
++	}
++}
++
++// csl_stop closes a client and its connections; no callback runs after it returns.
++//
++//export csl_stop
++func csl_stop(handle C.int64_t) {
++	if c, ok := slClients.LoadAndDelete(int64(handle)); ok {
++		c.(*slClient).stop()
++	}
++}
+diff --git a/crates/tsnet/go/snowlink.h b/crates/tsnet/go/snowlink.h
+new file mode 100644
+index 00000000..28818852
+--- /dev/null
++++ b/crates/tsnet/go/snowlink.h
+@@ -0,0 +1,63 @@
++#ifndef CONCORD_SNOWLINK_H
++#define CONCORD_SNOWLINK_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++/* The snowlink client shares this library, and so its Go runtime, with the Tailscale node: a
++   second c-shared library would bring a second runtime into the process. */
++#define CSL_ABI_VERSION 1
++
++/* csl_status, csl_read and csl_write results below zero. */
++#define CSL_AGAIN -1
++#define CSL_FAILED -2
++
++/* csl_open kinds. */
++#define CSL_STREAM 0
++#define CSL_DATAGRAM 1
++
++/* ready directions. */
++#define CSL_READ 1
++#define CSL_WRITE 2
++
++/* Log levels. */
++#define CSL_LOG_DEBUG 0
++#define CSL_LOG_INFO 1
++#define CSL_LOG_WARN 2
++
++/* Every pointer a callback gets is valid for that call only, and no callback runs once csl_stop
++   returned; csl_stop waits for the callbacks in flight, so a callback must not call it. */
++typedef struct csl_callbacks {
++    void *user;
++    /* Routes a socket before it is used; addr is the "ip:port" it connects to, or its wildcard
++       address. 0 lets it be used. */
++    int32_t (*prepare_socket)(void *user, int64_t fd, int32_t family, const char *addr,
++                              size_t addr_len);
++    /* Resolves a server name: writes its addresses to out as text, one per line, and returns the
++       length written, or -1. Blocks. */
++    int64_t (*lookup)(void *user, const char *host, size_t host_len, char *out, size_t out_cap);
++    void (*log)(void *user, int32_t level, const char *text, size_t len);
++    /* A conn that answered CSL_AGAIN can go on in the CSL_* directions given. */
++    void (*ready)(void *user, int64_t conn, int32_t directions);
++} csl_callbacks;
++
++static inline int32_t csl_call_prepare(const csl_callbacks *cb, int64_t fd, int32_t family,
++                                       const char *addr, size_t addr_len) {
++    return cb->prepare_socket(cb->user, fd, family, addr, addr_len);
++}
++
++static inline int64_t csl_call_lookup(const csl_callbacks *cb, const char *host, size_t host_len,
++                                      char *out, size_t out_cap) {
++    return cb->lookup(cb->user, host, host_len, out, out_cap);
++}
++
++static inline void csl_call_log(const csl_callbacks *cb, int32_t level, const char *text,
++                                size_t len) {
++    cb->log(cb->user, level, text, len);
++}
++
++static inline void csl_call_ready(const csl_callbacks *cb, int64_t conn, int32_t directions) {
++    cb->ready(cb->user, conn, directions);
++}
++
++#endif
+diff --git a/crates/tsnet/go/snowlink_config.go b/crates/tsnet/go/snowlink_config.go
+new file mode 100644
+index 00000000..6f5b0193
+--- /dev/null
++++ b/crates/tsnet/go/snowlink_config.go
+@@ -0,0 +1,152 @@
++package main
++
++import (
++	"errors"
++	"fmt"
++	"slices"
++	"strconv"
++	"strings"
++	"time"
++
++	snowlink "snowlink.local/api"
++)
++
++// slOptions are a node's keys as the profile spells them, the same the snowlink mihomo core takes:
++// a share link in uri, the separate keys, or both, where a key overrides the link.
++type slOptions struct {
++	Name        string   `json:"name"`
++	URI         string   `json:"uri"`
++	Server      string   `json:"server"`
++	Port        int      `json:"port"`
++	Ports       string   `json:"ports"`
++	UDPPorts    string   `json:"udp-ports"`
++	HopInterval string   `json:"hop-interval"`
++	AltServers  []string `json:"alt-servers"`
++	Key         string   `json:"key"`
++	SNI         string   `json:"sni"`
++	QUICSNI     string   `json:"quic-sni"`
++	CertPin     string   `json:"pin"`
++	Fingerprint string   `json:"client-fingerprint"`
++	UDPMode     string   `json:"udp-mode"`
++	Up          int      `json:"up"`
++	Down        int      `json:"down"`
++	Hedge       bool     `json:"hedge"`
++	Split       bool     `json:"split"`
++	NoPadding   bool     `json:"no-padding"`
++	WarmupBytes int      `json:"warmup-bytes"`
++}
++
++func (o *slOptions) config() (snowlink.ClientConfig, error) {
++	var cfg snowlink.ClientConfig
++	var err error
++	if o.URI != "" {
++		if cfg, err = snowlink.ParseURI(o.URI); err != nil {
++			return cfg, err
++		}
++	}
++	text := func(to *string, from string) {
++		if from != "" {
++			*to = from
++		}
++	}
++	number := func(to *int, from int) {
++		if from != 0 {
++			*to = from
++		}
++	}
++	text(&cfg.Name, o.Name)
++	text(&cfg.Server, strings.Trim(strings.TrimSpace(o.Server), "[]"))
++	text(&cfg.Key, o.Key)
++	text(&cfg.SNI, o.SNI)
++	text(&cfg.QUICSNI, o.QUICSNI)
++	text(&cfg.CertPin, o.CertPin)
++	text(&cfg.Fingerprint, o.Fingerprint)
++	number(&cfg.UpMbps, o.Up)
++	number(&cfg.DownMbps, o.Down)
++	number(&cfg.WarmupBytes, o.WarmupBytes)
++	cfg.Hedge = cfg.Hedge || o.Hedge
++	cfg.UDPSplit = cfg.UDPSplit || o.Split
++	cfg.NoPadding = cfg.NoPadding || o.NoPadding
++	if o.Ports != "" {
++		if cfg.Ports, err = slPorts(o.Ports); err != nil {
++			return cfg, err
++		}
++	}
++	if o.Port != 0 && !slices.Contains(cfg.Ports, o.Port) {
++		cfg.Ports = append([]int{o.Port}, cfg.Ports...)
++	}
++	if o.UDPPorts != "" {
++		if cfg.UDPPorts, err = slPorts(o.UDPPorts); err != nil {
++			return cfg, err
++		}
++		if strings.Contains(o.UDPPorts, "-") && len(cfg.UDPPorts) > 1 && cfg.UDPHopInterval == 0 {
++			cfg.UDPHopInterval = snowlink.DefaultHopInterval
++		}
++	}
++	if o.HopInterval != "" {
++		if cfg.UDPHopInterval, err = slInterval(o.HopInterval); err != nil {
++			return cfg, err
++		}
++	}
++	if len(o.AltServers) > 0 {
++		cfg.AltServers = nil
++		for _, server := range o.AltServers {
++			if server = strings.Trim(strings.TrimSpace(server), "[]"); server != "" {
++				cfg.AltServers = append(cfg.AltServers, server)
++			}
++		}
++	}
++	switch strings.ToLower(strings.TrimSpace(o.UDPMode)) {
++	case "":
++	case "auto":
++		cfg.UDPMode = snowlink.UDPAuto
++	case "off", "tcp":
++		cfg.UDPMode = snowlink.UDPOff
++	case "force", "udp", "on":
++		cfg.UDPMode = snowlink.UDPForce
++	default:
++		return cfg, errors.New("snowlink: udp-mode must be auto, off/tcp or force/udp")
++	}
++	return cfg, cfg.Validate()
++}
++
++func slPorts(list string) ([]int, error) {
++	var ports []int
++	seen := make(map[int]bool)
++	for part := range strings.SplitSeq(list, ",") {
++		if part = strings.TrimSpace(part); part == "" {
++			continue
++		}
++		low, high, isRange := strings.Cut(part, "-")
++		if !isRange {
++			high = low
++		}
++		first, err := strconv.ParseUint(strings.TrimSpace(low), 10, 16)
++		last, lastErr := strconv.ParseUint(strings.TrimSpace(high), 10, 16)
++		if err != nil || lastErr != nil || first == 0 || last < first {
++			return nil, fmt.Errorf("snowlink: bad ports %q", part)
++		}
++		for port := int(first); port <= int(last); port++ {
++			if !seen[port] {
++				seen[port] = true
++				ports = append(ports, port)
++			}
++		}
++	}
++	return ports, nil
++}
++
++// slInterval takes "30s" or plain seconds; 0 turns hopping off.
++func slInterval(text string) (time.Duration, error) {
++	text = strings.TrimSpace(text)
++	interval, err := time.ParseDuration(text)
++	if err != nil {
++		var seconds int
++		seconds, err = strconv.Atoi(text)
++		interval = time.Duration(seconds) * time.Second
++	}
++	if err != nil || interval < 0 {
++		return 0, fmt.Errorf("snowlink: bad hop-interval %q", text)
++	}
++	return interval, nil
++}
+diff --git a/crates/tsnet/go/snowlink_conn.go b/crates/tsnet/go/snowlink_conn.go
+new file mode 100644
+index 00000000..b2e915f4
+--- /dev/null
++++ b/crates/tsnet/go/snowlink_conn.go
+@@ -0,0 +1,466 @@
++package main
++
++import (
++	"errors"
++	"net"
++	"sync"
++	"time"
++)
++
++const (
++	slRead  = 1
++	slWrite = 2
++
++	// slBuffer is what a stream holds in each direction beyond what is being moved.
++	slBuffer = 64 << 10
++	// slPackets is how many datagrams a session holds in each direction.
++	slPackets = 256
++	// slMaxPacket bounds one datagram.
++	slMaxPacket = 65535
++	// slDrain is how long bytes accepted before a close may take to leave.
++	slDrain = 10 * time.Second
++)
++
++var (
++	errAgain       = errors.New("snowlink: would block")
++	errPacketLarge = errors.New("snowlink: datagram too large")
++)
++
++var slBuffers = sync.Pool{New: func() any { return new([slBuffer]byte) }}
++
++type halfCloser interface {
++	net.Conn
++	CloseWrite() error
++}
++
++// slStream turns a blocking conn into calls that never wait. One goroutine per direction moves
++// bytes between the conn and a buffer the caller shares with it; ready says that a call which
++// returned errAgain can go on.
++type slStream struct {
++	ready func(directions int32)
++
++	mu   sync.Mutex
++	cond sync.Cond
++
++	conn   halfCloser
++	opened bool
++	closed bool
++
++	in       *[slBuffer]byte
++	inOff    int
++	inLen    int
++	inErr    error
++	inAwait  bool
++	outAwait bool
++	out      *[slBuffer]byte
++	outLen   int
++	outErr   error
++	outEnd   bool
++}
++
++func newSlStream(ready func(int32)) *slStream {
++	s := &slStream{ready: ready}
++	s.cond.L = &s.mu
++	return s
++}
++
++// run opens the conn and moves its bytes until both directions ended.
++func (s *slStream) run(dial func() (net.Conn, error)) {
++	conn, err := dial()
++	var half halfCloser
++	if err == nil {
++		var ok bool
++		if half, ok = conn.(halfCloser); !ok {
++			conn.Close()
++			err = errors.ErrUnsupported
++		}
++	}
++	s.mu.Lock()
++	s.opened = true
++	if err != nil {
++		s.inErr, s.outErr = err, err
++	}
++	s.conn = half
++	closed := s.closed
++	directions := s.takeWaits(slRead | slWrite)
++	s.mu.Unlock()
++	s.wake(directions)
++	if err != nil {
++		return
++	}
++	if closed {
++		conn.Close()
++		return
++	}
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		s.pumpIn()
++	}()
++	s.pumpOut()
++	<-done
++	conn.Close()
++}
++
++// takeWaits returns those of directions a caller waits for, which it no longer does.
++func (s *slStream) takeWaits(directions int32) int32 {
++	var out int32
++	if directions&slRead != 0 && s.inAwait {
++		s.inAwait = false
++		out |= slRead
++	}
++	if directions&slWrite != 0 && s.outAwait {
++		s.outAwait = false
++		out |= slWrite
++	}
++	return out
++}
++
++func (s *slStream) wake(directions int32) {
++	if directions != 0 {
++		s.ready(directions)
++	}
++}
++
++func (s *slStream) pumpIn() {
++	for {
++		buf := slBuffers.Get().(*[slBuffer]byte)
++		n, err := s.conn.Read(buf[:])
++		s.mu.Lock()
++		for s.in != nil && !s.closed {
++			s.cond.Wait()
++		}
++		if s.closed || n == 0 {
++			slBuffers.Put(buf)
++		} else {
++			s.in, s.inOff, s.inLen = buf, 0, n
++		}
++		if err != nil {
++			s.inErr = err
++		}
++		stop := s.closed || err != nil
++		directions := s.takeWaits(slRead)
++		s.mu.Unlock()
++		s.wake(directions)
++		if stop {
++			return
++		}
++	}
++}
++
++func (s *slStream) pumpOut() {
++	for {
++		s.mu.Lock()
++		for s.outLen == 0 && !s.outEnd && !s.closed {
++			s.cond.Wait()
++		}
++		buf, n := s.out, s.outLen
++		s.out, s.outLen = nil, 0
++		closed := s.closed
++		directions := s.takeWaits(slWrite)
++		s.mu.Unlock()
++		s.wake(directions)
++		if n == 0 {
++			if !closed {
++				_ = s.conn.CloseWrite()
++			}
++			return
++		}
++		if closed {
++			_ = s.conn.SetWriteDeadline(time.Now().Add(slDrain))
++		}
++		_, err := s.conn.Write(buf[:n])
++		slBuffers.Put(buf)
++		if err != nil {
++			s.mu.Lock()
++			s.outErr = err
++			directions := s.takeWaits(slWrite)
++			s.mu.Unlock()
++			s.wake(directions)
++			return
++		}
++	}
++}
++
++// status is nil once the conn opened, and errAgain (ready as a write) while it is opening.
++func (s *slStream) status() error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.closed {
++		return net.ErrClosed
++	}
++	if !s.opened {
++		s.outAwait = true
++		return errAgain
++	}
++	if s.conn == nil {
++		return s.outErr
++	}
++	return nil
++}
++
++func (s *slStream) read(p []byte) (int, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.closed {
++		return 0, net.ErrClosed
++	}
++	if s.in == nil {
++		if s.inErr != nil {
++			return 0, s.inErr
++		}
++		s.inAwait = true
++		return 0, errAgain
++	}
++	n := copy(p, s.in[s.inOff:s.inLen])
++	s.inOff += n
++	if s.inOff == s.inLen {
++		slBuffers.Put(s.in)
++		s.in = nil
++		s.cond.Broadcast()
++	}
++	return n, nil
++}
++
++func (s *slStream) write(p []byte) (int, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	switch {
++	case s.closed || s.outEnd:
++		return 0, net.ErrClosed
++	case s.outErr != nil:
++		return 0, s.outErr
++	case len(p) == 0:
++		return 0, nil
++	}
++	if s.out == nil {
++		s.out = slBuffers.Get().(*[slBuffer]byte)
++	}
++	n := copy(s.out[s.outLen:], p)
++	if n == 0 {
++		s.outAwait = true
++		return 0, errAgain
++	}
++	s.outLen += n
++	s.cond.Broadcast()
++	return n, nil
++}
++
++// shutdown ends the write direction after what write took has left.
++func (s *slStream) shutdown() {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.outEnd = true
++	s.cond.Broadcast()
++}
++
++func (s *slStream) close() {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.closed {
++		return
++	}
++	s.closed = true
++	if s.in != nil {
++		slBuffers.Put(s.in)
++		s.in = nil
++	}
++	if s.conn != nil {
++		// Ends pumpIn; pumpOut still sends what write took, then run closes the conn.
++		_ = s.conn.SetReadDeadline(time.Now())
++		_ = s.conn.SetWriteDeadline(time.Now().Add(slDrain))
++	}
++	s.cond.Broadcast()
++}
++
++type slPacket struct {
++	data []byte
++	addr string
++}
++
++type packetConn interface {
++	ReadFrom(p []byte) (int, string, error)
++	WriteTo(p []byte, target string) (int, error)
++	Close() error
++}
++
++// slSession is slStream's counterpart for datagrams.
++type slSession struct {
++	ready func(directions int32)
++
++	mu       sync.Mutex
++	cond     sync.Cond
++	conn     packetConn
++	opened   bool
++	closed   bool
++	err      error
++	in       []slPacket
++	out      []slPacket
++	inAwait  bool
++	outAwait bool
++}
++
++func newSlSession(ready func(int32)) *slSession {
++	s := &slSession{ready: ready}
++	s.cond.L = &s.mu
++	return s
++}
++
++func (s *slSession) run(open func() (packetConn, error)) {
++	conn, err := open()
++	s.mu.Lock()
++	s.opened, s.err = true, err
++	if err == nil {
++		s.conn = conn
++	}
++	closed := s.closed
++	directions := s.takeWaits(slRead | slWrite)
++	s.mu.Unlock()
++	s.wake(directions)
++	if err != nil {
++		return
++	}
++	if closed {
++		conn.Close()
++		return
++	}
++	go s.pumpOut(conn)
++	buf := make([]byte, slMaxPacket)
++	for {
++		n, from, err := conn.ReadFrom(buf)
++		if err != nil {
++			s.fail(err)
++			conn.Close()
++			return
++		}
++		data := append([]byte(nil), buf[:n]...)
++		s.mu.Lock()
++		// As a full socket buffer does.
++		if !s.closed && len(s.in) < slPackets {
++			s.in = append(s.in, slPacket{data, from})
++		}
++		directions := s.takeWaits(slRead)
++		s.mu.Unlock()
++		s.wake(directions)
++	}
++}
++
++func (s *slSession) pumpOut(conn packetConn) {
++	for {
++		s.mu.Lock()
++		for len(s.out) == 0 && s.err == nil && !s.closed {
++			s.cond.Wait()
++		}
++		if s.err != nil || s.closed {
++			s.mu.Unlock()
++			return
++		}
++		batch := s.out
++		s.out = nil
++		directions := s.takeWaits(slWrite)
++		s.mu.Unlock()
++		s.wake(directions)
++		for _, packet := range batch {
++			if _, err := conn.WriteTo(packet.data, packet.addr); err != nil {
++				s.fail(err)
++				conn.Close()
++				return
++			}
++		}
++	}
++}
++
++func (s *slSession) fail(err error) {
++	s.mu.Lock()
++	if s.err == nil {
++		s.err = err
++	}
++	directions := s.takeWaits(slRead | slWrite)
++	s.cond.Broadcast()
++	s.mu.Unlock()
++	s.wake(directions)
++}
++
++func (s *slSession) takeWaits(directions int32) int32 {
++	var out int32
++	if directions&slRead != 0 && s.inAwait {
++		s.inAwait = false
++		out |= slRead
++	}
++	if directions&slWrite != 0 && s.outAwait {
++		s.outAwait = false
++		out |= slWrite
++	}
++	return out
++}
++
++func (s *slSession) wake(directions int32) {
++	if directions != 0 {
++		s.ready(directions)
++	}
++}
++
++func (s *slSession) status() error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	switch {
++	case s.closed:
++		return net.ErrClosed
++	case !s.opened:
++		s.outAwait = true
++		return errAgain
++	}
++	return s.err
++}
++
++func (s *slSession) read(p []byte) (int, string, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	switch {
++	case s.closed:
++		return 0, "", net.ErrClosed
++	case len(s.in) > 0:
++		packet := s.in[0]
++		s.in[0] = slPacket{}
++		s.in = s.in[1:]
++		return copy(p, packet.data), packet.addr, nil
++	case s.err != nil:
++		return 0, "", s.err
++	}
++	s.inAwait = true
++	return 0, "", errAgain
++}
++
++func (s *slSession) write(p []byte, to string) (int, error) {
++	if len(p) > slMaxPacket {
++		return 0, errPacketLarge
++	}
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	switch {
++	case s.closed:
++		return 0, net.ErrClosed
++	case s.err != nil:
++		return 0, s.err
++	case len(s.out) >= slPackets:
++		s.outAwait = true
++		return 0, errAgain
++	}
++	s.out = append(s.out, slPacket{append([]byte(nil), p...), to})
++	s.cond.Broadcast()
++	return len(p), nil
++}
++
++func (s *slSession) close() {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.closed {
++		return
++	}
++	s.closed = true
++	s.in, s.out = nil, nil
++	if s.conn != nil {
++		go s.conn.Close()
++	}
++	s.cond.Broadcast()
++}
+diff --git a/crates/tsnet/go/snowlink_test.go b/crates/tsnet/go/snowlink_test.go
+new file mode 100644
+index 00000000..5ac33cbe
+--- /dev/null
++++ b/crates/tsnet/go/snowlink_test.go
+@@ -0,0 +1,230 @@
++package main
++
++import (
++	"bytes"
++	"encoding/base64"
++	"errors"
++	"io"
++	"net"
++	"slices"
++	"testing"
++	"time"
++
++	snowlink "snowlink.local/api"
++)
++
++// waits calls step until it stops answering errAgain, waiting for ready in between.
++func waits(t *testing.T, ready <-chan int32, step func() error) error {
++	t.Helper()
++	for {
++		err := step()
++		if !errors.Is(err, errAgain) {
++			return err
++		}
++		select {
++		case <-ready:
++		case <-time.After(5 * time.Second):
++			t.Fatal("nothing woke the caller")
++		}
++	}
++}
++
++func openStream(t *testing.T) (*slStream, chan int32, net.Conn) {
++	t.Helper()
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer ln.Close()
++	ready := make(chan int32, 64)
++	s := newSlStream(func(d int32) { ready <- d })
++	go s.run(func() (net.Conn, error) { return net.Dial("tcp", ln.Addr().String()) })
++	peer, err := ln.Accept()
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { peer.Close() })
++	if err := waits(t, ready, s.status); err != nil {
++		t.Fatal(err)
++	}
++	return s, ready, peer
++}
++
++func TestStreamCarriesBothDirectionsAndTheirEnds(t *testing.T) {
++	s, ready, peer := openStream(t)
++	sent := bytes.Repeat([]byte("snowlink"), 1<<17)
++	go func() {
++		_, _ = io.Copy(peer, peer)
++		_ = peer.(*net.TCPConn).CloseWrite()
++	}()
++
++	var got []byte
++	left := sent
++	buf := make([]byte, 7000)
++	for {
++		moved := false
++		if len(left) > 0 {
++			n, err := s.write(left)
++			if err != nil && !errors.Is(err, errAgain) {
++				t.Fatal(err)
++			}
++			moved = n > 0
++			if left = left[n:]; len(left) == 0 {
++				s.shutdown()
++			}
++		}
++		n, err := s.read(buf)
++		got = append(got, buf[:n]...)
++		if errors.Is(err, io.EOF) {
++			break
++		}
++		if err != nil && !errors.Is(err, errAgain) {
++			t.Fatal(err)
++		}
++		if n == 0 && !moved {
++			select {
++			case <-ready:
++			case <-time.After(5 * time.Second):
++				t.Fatalf("stalled with %d bytes unsent and %d received", len(left), len(got))
++			}
++		}
++	}
++	if !bytes.Equal(got, sent) {
++		t.Fatalf("got %d bytes back of %d, or different ones", len(got), len(sent))
++	}
++	s.close()
++}
++
++func TestStreamCloseStillSendsWhatItTook(t *testing.T) {
++	s, _, peer := openStream(t)
++	if n, err := s.write([]byte("last words")); n != 10 || err != nil {
++		t.Fatal(n, err)
++	}
++	s.close()
++	_ = peer.SetReadDeadline(time.Now().Add(5 * time.Second))
++	if got, err := io.ReadAll(peer); err != nil || string(got) != "last words" {
++		t.Fatalf("%q %v", got, err)
++	}
++	if _, err := s.write([]byte("x")); !errors.Is(err, net.ErrClosed) {
++		t.Fatal(err)
++	}
++}
++
++func TestStreamReportsAFailedDial(t *testing.T) {
++	ready := make(chan int32, 8)
++	s := newSlStream(func(d int32) { ready <- d })
++	refused := errors.New("refused")
++	start := make(chan struct{})
++	go s.run(func() (net.Conn, error) { <-start; return nil, refused })
++	if err := s.status(); !errors.Is(err, errAgain) {
++		t.Fatal(err)
++	}
++	close(start)
++	if err := waits(t, ready, s.status); !errors.Is(err, refused) {
++		t.Fatal(err)
++	}
++	if _, err := s.read(make([]byte, 1)); !errors.Is(err, refused) {
++		t.Fatal(err)
++	}
++}
++
++// echoPackets answers every datagram with itself.
++type echoPackets struct {
++	queue  chan slPacket
++	closed chan struct{}
++}
++
++func (e *echoPackets) ReadFrom(p []byte) (int, string, error) {
++	select {
++	case packet := <-e.queue:
++		return copy(p, packet.data), packet.addr, nil
++	case <-e.closed:
++		return 0, "", net.ErrClosed
++	}
++}
++
++func (e *echoPackets) WriteTo(p []byte, target string) (int, error) {
++	e.queue <- slPacket{bytes.Clone(p), target}
++	return len(p), nil
++}
++
++func (e *echoPackets) Close() error {
++	select {
++	case <-e.closed:
++	default:
++		close(e.closed)
++	}
++	return nil
++}
++
++func TestSessionKeepsDatagramsWholeAndEndsWhenItsConnDoes(t *testing.T) {
++	ready := make(chan int32, 1024)
++	s := newSlSession(func(d int32) { ready <- d })
++	conn := &echoPackets{queue: make(chan slPacket, 16), closed: make(chan struct{})}
++	go s.run(func() (packetConn, error) { return conn, nil })
++	if err := waits(t, ready, s.status); err != nil {
++		t.Fatal(err)
++	}
++	for _, size := range []int{0, 1, 1200, 9000} {
++		packet := bytes.Repeat([]byte{byte(size)}, size)
++		if err := waits(t, ready, func() error { _, err := s.write(packet, "192.0.2.1:53"); return err }); err != nil {
++			t.Fatal(err)
++		}
++		buf := make([]byte, slMaxPacket)
++		var n int
++		var from string
++		if err := waits(t, ready, func() (err error) { n, from, err = s.read(buf); return err }); err != nil {
++			t.Fatal(err)
++		}
++		if !bytes.Equal(buf[:n], packet) || from != "192.0.2.1:53" {
++			t.Fatalf("%d bytes from %q", n, from)
++		}
++	}
++	if _, err := s.write(make([]byte, slMaxPacket+1), "192.0.2.1:53"); !errors.Is(err, errPacketLarge) {
++		t.Fatal(err)
++	}
++	conn.Close()
++	err := waits(t, ready, func() error { _, _, err := s.read(make([]byte, 1)); return err })
++	if !errors.Is(err, net.ErrClosed) {
++		t.Fatal(err)
++	}
++	s.close()
++}
++
++// slTestKey is no server's.
++var slTestKey = base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
++
++func TestOptionsOverrideTheirLink(t *testing.T) {
++	keys := slOptions{Server: "[2001:db8::1]", Port: 443, Key: slTestKey, SNI: "a.example", UDPMode: "off"}
++	cfg, err := keys.config()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if cfg.Server != "2001:db8::1" || cfg.UDPMode != snowlink.UDPOff || !slices.Equal(cfg.Ports, []int{443}) {
++		t.Fatalf("%+v", cfg)
++	}
++
++	link := snowlink.FormatURI(cfg)
++	both := slOptions{URI: link, SNI: "b.example", UDPPorts: "2000-2003", UDPMode: "force", Port: 8443}
++	if cfg, err = both.config(); err != nil {
++		t.Fatal(err)
++	}
++	if cfg.Key != slTestKey || cfg.SNI != "b.example" || cfg.UDPMode != snowlink.UDPForce {
++		t.Fatalf("%+v", cfg)
++	}
++	if !slices.Equal(cfg.Ports, []int{8443, 443}) || len(cfg.UDPPorts) != 4 ||
++		cfg.UDPHopInterval != snowlink.DefaultHopInterval {
++		t.Fatalf("%+v", cfg)
++	}
++
++	for name, bad := range map[string]slOptions{
++		"link": {URI: "https://example.com"},
++		"mode": {Server: "a", Port: 1, Key: slTestKey, UDPMode: "maybe"},
++		"port": {Server: "a", Ports: "9-3", Key: slTestKey},
++		"hop":  {Server: "a", Port: 1, Key: slTestKey, HopInterval: "-3"},
++	} {
++		if _, err := bad.config(); err == nil {
++			t.Errorf("%s was taken", name)
++		}
++	}
++}
+diff --git a/crates/tsnet/src/lib.rs b/crates/tsnet/src/lib.rs
+index 9536b5c6..a448a666 100644
+--- a/crates/tsnet/src/lib.rs
++++ b/crates/tsnet/src/lib.rs
+@@ -20,6 +20,7 @@ use concord_common::{IpVersion, RawSocket};
+ 
+ mod host;
+ mod rx_ring;
++pub mod snowlink;
+ #[cfg(feature = "test-support")]
+ mod test_support;
+ 
+diff --git a/crates/tsnet/src/snowlink.rs b/crates/tsnet/src/snowlink.rs
+new file mode 100644
+index 00000000..8542b8c2
+--- /dev/null
++++ b/crates/tsnet/src/snowlink.rs
+@@ -0,0 +1,499 @@
++//! The snowlink client, which runs in the same Go library as the Tailscale node (`go/snowlink.go`)
++//! so that one Go runtime serves both. No call here waits: one that cannot go on yet keeps the
++//! caller's waker, and the library's `ready` callback wakes it.
++
++use std::collections::HashMap;
++use std::ffi::{c_char, c_void};
++use std::io;
++use std::net::IpAddr;
++use std::sync::atomic::{AtomicI64, Ordering};
++use std::sync::{Arc, Mutex, OnceLock};
++use std::task::{Context, Poll};
++use std::time::Duration;
++
++use concord_common::RawSocket;
++use concord_common::sync::lock;
++use concord_common::waiters::{Ticket, Waiters};
++
++use crate::{LIBRARY_NAME, Library, bytes_mut, guarded, text};
++
++const ABI_VERSION: i32 = 1;
++const AGAIN: i64 = -1;
++const READ: i32 = 1;
++const WRITE: i32 = 2;
++const STREAM: i32 = 0;
++const DATAGRAM: i32 = 1;
++/// The longest "host:port": a 255-byte name, brackets, a colon and the port.
++pub const MAX_ADDRESS: usize = 263;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Level {
++    Debug,
++    Info,
++    Warn,
++}
++
++/// The Concord side of one client. Every method runs on a Go thread.
++pub trait Host: Send + Sync + 'static {
++    /// Routes a socket before it is used; `dest` is what it connects to, or a wildcard address.
++    fn prepare_socket(&self, socket: RawSocket, ipv6: bool, dest: &str) -> io::Result<()>;
++    /// The addresses of the server; may block.
++    fn lookup(&self, host: &str) -> Option<Vec<IpAddr>>;
++    fn log(&self, level: Level, line: &str);
++}
++
++#[repr(C)]
++struct Callbacks {
++    user: *const c_void,
++    prepare_socket: unsafe extern "C" fn(*const c_void, i64, i32, *const c_char, usize) -> i32,
++    lookup: unsafe extern "C" fn(*const c_void, *const c_char, usize, *mut c_char, usize) -> i64,
++    log: unsafe extern "C" fn(*const c_void, i32, *const c_char, usize),
++    ready: unsafe extern "C" fn(*const c_void, i64, i32),
++}
++
++struct Api {
++    start: unsafe extern "C" fn(
++        *const c_char,
++        usize,
++        *const Callbacks,
++        *mut c_char,
++        *mut usize,
++    ) -> i64,
++    open: unsafe extern "C" fn(i64, i64, i32, *const c_char, usize, i64) -> i32,
++    status: unsafe extern "C" fn(i64, *mut c_char, *mut usize) -> i64,
++    read: unsafe extern "C" fn(i64, *mut u8, usize) -> i64,
++    write: unsafe extern "C" fn(i64, *const u8, usize) -> i64,
++    shutdown: unsafe extern "C" fn(i64),
++    recv: unsafe extern "C" fn(i64, *mut u8, usize, *mut c_char, *mut usize) -> i64,
++    send: unsafe extern "C" fn(i64, *const u8, usize, *const c_char, usize) -> i64,
++    close: unsafe extern "C" fn(i64),
++    link_changed: unsafe extern "C" fn(i64),
++    stop: unsafe extern "C" fn(i64),
++}
++
++static API: OnceLock<Result<Api, String>> = OnceLock::new();
++
++impl Api {
++    /// Loads the library on first use, which blocks.
++    fn get() -> io::Result<&'static Api> {
++        API.get_or_init(Api::bind)
++            .as_ref()
++            .map_err(|why| io::Error::new(io::ErrorKind::Unsupported, why.as_str()))
++    }
++
++    fn bind() -> Result<Api, String> {
++        let library = Library::get().map_err(|err| format!("snowlink: {err}"))?;
++        let lib = library
++            ._lib
++            .as_ref()
++            .ok_or("snowlink: no library is loaded")?;
++        let find = |name: &'static str| -> Result<*const c_void, String> {
++            // SAFETY: only the address is taken here; each use below gives it the signature
++            // `go/snowlink.go` exports it with.
++            unsafe { lib.get::<*const c_void>(name.as_bytes()) }
++                .map(|found| *found)
++                .map_err(|err| format!("snowlink: {LIBRARY_NAME} lacks {name}: {err}"))
++        };
++        let version = find("csl_abi_version")?;
++        // SAFETY: takes nothing and returns a constant.
++        let found = unsafe {
++            std::mem::transmute::<*const c_void, unsafe extern "C" fn() -> i32>(version)()
++        };
++        if found != ABI_VERSION {
++            return Err(format!(
++                "snowlink: {LIBRARY_NAME} speaks ABI {found}, this Concord needs {ABI_VERSION}"
++            ));
++        }
++        let start = find("csl_start")?;
++        let open = find("csl_open")?;
++        let status = find("csl_status")?;
++        let read = find("csl_read")?;
++        let write = find("csl_write")?;
++        let shutdown = find("csl_shutdown")?;
++        let recv = find("csl_recv")?;
++        let send = find("csl_send")?;
++        let close = find("csl_close")?;
++        let link_changed = find("csl_link_changed")?;
++        let stop = find("csl_stop")?;
++        #[allow(
++            clippy::missing_transmute_annotations,
++            reason = "each field names the signature it is read as"
++        )]
++        // SAFETY: the ABI version matched, so each symbol has its field's signature.
++        let api = unsafe {
++            Api {
++                start: std::mem::transmute(start),
++                open: std::mem::transmute(open),
++                status: std::mem::transmute(status),
++                read: std::mem::transmute(read),
++                write: std::mem::transmute(write),
++                shutdown: std::mem::transmute(shutdown),
++                recv: std::mem::transmute(recv),
++                send: std::mem::transmute(send),
++                close: std::mem::transmute(close),
++                link_changed: std::mem::transmute(link_changed),
++                stop: std::mem::transmute(stop),
++            }
++        };
++        Ok(api)
++    }
++}
++
++#[derive(Default)]
++struct Waiting {
++    read: Waiters,
++    write: Waiters,
++}
++
++struct Shared {
++    host: Arc<dyn Host>,
++    conns: Mutex<HashMap<i64, Arc<Waiting>>>,
++}
++
++/// A running client. Dropping it closes its connections and waits for the callbacks in flight,
++/// so drop the last one where blocking for a moment is allowed.
++pub struct Client {
++    api: &'static Api,
++    handle: i64,
++    callbacks: *mut Callbacks,
++    shared: *mut Shared,
++}
++
++// SAFETY: the raw pointers are owned by the client and only freed in Drop, after csl_stop
++// returned; `Shared` is Sync and the Go side synchronises its own state.
++unsafe impl Send for Client {}
++// SAFETY: as above.
++unsafe impl Sync for Client {}
++
++impl Client {
++    /// Starts a client from `config` (JSON with `go/snowlink_config.go`'s `slOptions` fields).
++    /// The first call loads the library, which blocks.
++    ///
++    /// # Errors
++    ///
++    /// A library that does not load, or a config the protocol refuses.
++    pub fn start(config: &str, host: Arc<dyn Host>) -> io::Result<Client> {
++        let api = Api::get()?;
++        let shared = Box::into_raw(Box::new(Shared {
++            host,
++            conns: Mutex::default(),
++        }));
++        let callbacks = Box::into_raw(Box::new(Callbacks {
++            user: shared.cast_const().cast(),
++            prepare_socket: on_prepare_socket,
++            lookup: on_lookup,
++            log: on_log,
++            ready: on_ready,
++        }));
++        let mut why = [0u8; 512];
++        let mut why_len = why.len();
++        // SAFETY: `config` is copied by Go, which writes at most `why_len` bytes into `why`;
++        // `callbacks` and the `Shared` it points to live until Drop, after csl_stop guarantees
++        // no callback runs.
++        let handle = unsafe {
++            (api.start)(
++                config.as_ptr().cast(),
++                config.len(),
++                callbacks,
++                why.as_mut_ptr().cast(),
++                &raw mut why_len,
++            )
++        };
++        if handle <= 0 {
++            // SAFETY: Go starts nothing that keeps the pointers when it refuses a config.
++            unsafe {
++                drop(Box::from_raw(callbacks));
++                drop(Box::from_raw(shared));
++            }
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidInput,
++                message(&why, why_len),
++            ));
++        }
++        Ok(Client {
++            api,
++            handle,
++            callbacks,
++            shared,
++        })
++    }
++
++    fn shared(&self) -> &Shared {
++        // SAFETY: `shared` lives until Drop.
++        unsafe { &*self.shared }
++    }
++
++    /// Starts opening a stream to `target` ("host:port"); [`Conn::poll_open`] says when it did.
++    pub fn stream(self: &Arc<Self>, target: &str, limit: Option<Duration>) -> io::Result<Conn> {
++        self.open(STREAM, target, limit)
++    }
++
++    /// Starts opening a session that sends datagrams to any target.
++    pub fn session(self: &Arc<Self>, limit: Option<Duration>) -> io::Result<Conn> {
++        self.open(DATAGRAM, "", limit)
++    }
++
++    fn open(self: &Arc<Self>, kind: i32, to: &str, limit: Option<Duration>) -> io::Result<Conn> {
++        static NEXT: AtomicI64 = AtomicI64::new(1);
++        let id = NEXT.fetch_add(1, Ordering::Relaxed);
++        let waiting = Arc::new(Waiting::default());
++        lock(&self.shared().conns).insert(id, waiting.clone());
++        let conn = Conn {
++            client: self.clone(),
++            id,
++            waiting,
++        };
++        let limit = limit.map_or(0, |limit| {
++            i64::try_from(limit.as_millis()).unwrap_or(i64::MAX).max(1)
++        });
++        // SAFETY: Go copies the target before it returns.
++        let opened =
++            unsafe { (self.api.open)(self.handle, id, kind, to.as_ptr().cast(), to.len(), limit) };
++        if opened != 0 {
++            return Err(io::Error::from(io::ErrorKind::NotConnected));
++        }
++        Ok(conn)
++    }
++
++    /// The device's network changed: the client drops its connections and opens new ones.
++    pub fn link_changed(&self) {
++        // SAFETY: takes the handle only and returns at once.
++        unsafe { (self.api.link_changed)(self.handle) }
++    }
++}
++
++impl Drop for Client {
++    fn drop(&mut self) {
++        // SAFETY: csl_stop returns only once no callback runs or will, so nothing uses the
++        // pointers freed after it.
++        unsafe {
++            (self.api.stop)(self.handle);
++            drop(Box::from_raw(self.callbacks));
++            drop(Box::from_raw(self.shared));
++        }
++    }
++}
++
++/// A stream or a datagram session of a client, closed when dropped.
++pub struct Conn {
++    client: Arc<Client>,
++    id: i64,
++    waiting: Arc<Waiting>,
++}
++
++impl Conn {
++    /// Runs `attempt` until it can go on. A wake may come between an attempt and the
++    /// registration, so one more attempt follows it.
++    fn poll(
++        waiters: &Waiters,
++        cx: &mut Context<'_>,
++        ticket: Option<&mut Ticket>,
++        mut attempt: impl FnMut() -> i64,
++    ) -> Poll<Result<usize, Failed>> {
++        let mut code = attempt();
++        if code == AGAIN {
++            waiters.register(ticket, cx.waker());
++            code = attempt();
++        }
++        match code {
++            AGAIN => Poll::Pending,
++            code => Poll::Ready(usize::try_from(code).map_err(|_| Failed)),
++        }
++    }
++
++    /// Ready once the conn opened, or with why it did not.
++    pub fn poll_open(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++        let mut why = [0u8; 512];
++        let mut why_len = why.len();
++        let status = self.client.api.status;
++        let polled = Self::poll(&self.waiting.write, cx, None, || {
++            why_len = why.len();
++            // SAFETY: Go writes at most `why_len` bytes into `why`.
++            unsafe { status(self.id, why.as_mut_ptr().cast(), &raw mut why_len) }
++        });
++        polled.map(|opened| {
++            opened
++                .map(|_| ())
++                .map_err(|Failed| io::Error::other(message(&why, why_len)))
++        })
++    }
++
++    /// Ready(0) is the end of the stream.
++    pub fn poll_read(&self, cx: &mut Context<'_>, buf: &mut [u8]) -> Poll<io::Result<usize>> {
++        let read = self.client.api.read;
++        // SAFETY: Go writes at most `buf.len()` bytes into `buf` during the call.
++        let attempt = || unsafe { read(self.id, buf.as_mut_ptr(), buf.len()) };
++        Self::poll(&self.waiting.read, cx, None, attempt)
++            .map_err(|Failed| io::Error::from(io::ErrorKind::ConnectionReset))
++    }
++
++    pub fn poll_write(&self, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
++        let write = self.client.api.write;
++        // SAFETY: Go copies what it takes before it returns.
++        let attempt = || unsafe { write(self.id, data.as_ptr(), data.len()) };
++        Self::poll(&self.waiting.write, cx, None, attempt)
++            .map_err(|Failed| io::Error::from(io::ErrorKind::BrokenPipe))
++    }
++
++    /// Ends the write direction after the bytes already taken.
++    pub fn shutdown(&self) {
++        // SAFETY: takes the id only.
++        unsafe { (self.client.api.shutdown)(self.id) }
++    }
++
++    /// Takes one datagram; `from` receives its sender as "host:port", and the result the
++    /// lengths of both.
++    pub fn poll_recv(
++        &self,
++        cx: &mut Context<'_>,
++        buf: &mut [u8],
++        from: &mut [u8; MAX_ADDRESS],
++    ) -> Poll<io::Result<(usize, usize)>> {
++        let recv = self.client.api.recv;
++        let mut from_len = 0;
++        let polled = Self::poll(&self.waiting.read, cx, None, || {
++            from_len = from.len();
++            // SAFETY: Go writes at most the given lengths into both buffers during the call.
++            unsafe {
++                recv(
++                    self.id,
++                    buf.as_mut_ptr(),
++                    buf.len(),
++                    from.as_mut_ptr().cast(),
++                    &raw mut from_len,
++                )
++            }
++        });
++        polled
++            .map_ok(|len| (len, from_len))
++            .map_err(|Failed| io::Error::from(io::ErrorKind::BrokenPipe))
++    }
++
++    /// Sends one datagram to `to` ("host:port").
++    pub fn poll_send(
++        &self,
++        cx: &mut Context<'_>,
++        ticket: Option<&mut Ticket>,
++        data: &[u8],
++        to: &[u8],
++    ) -> Poll<io::Result<()>> {
++        let send = self.client.api.send;
++        // SAFETY: Go copies the datagram and the address before it returns.
++        let attempt = || unsafe {
++            send(
++                self.id,
++                data.as_ptr(),
++                data.len(),
++                to.as_ptr().cast(),
++                to.len(),
++            )
++        };
++        Self::poll(&self.waiting.write, cx, ticket, attempt)
++            .map_ok(|_| ())
++            .map_err(|Failed| io::Error::from(io::ErrorKind::BrokenPipe))
++    }
++}
++
++impl Drop for Conn {
++    fn drop(&mut self) {
++        // SAFETY: takes the id only; Go ignores one it does not know.
++        unsafe { (self.client.api.close)(self.id) }
++        lock(&self.client.shared().conns).remove(&self.id);
++    }
++}
++
++struct Failed;
++
++fn message(why: &[u8], len: usize) -> String {
++    String::from_utf8_lossy(why.get(..len).unwrap_or_default()).into_owned()
++}
++
++/// # Safety
++/// `user` is the `Shared` a live `Client` owns.
++unsafe fn shared<'a>(user: *const c_void) -> &'a Shared {
++    // SAFETY: the caller's contract.
++    unsafe { &*user.cast::<Shared>() }
++}
++
++unsafe extern "C" fn on_prepare_socket(
++    user: *const c_void,
++    fd: i64,
++    family: i32,
++    addr: *const c_char,
++    addr_len: usize,
++) -> i32 {
++    guarded(1, || {
++        // SAFETY: Go passes the client's `user` and an address valid for this call.
++        let (shared, dest) = unsafe { (shared(user), text(addr, addr_len)) };
++        match shared.host.prepare_socket(RawSocket(fd), family == 6, dest) {
++            Ok(()) => 0,
++            Err(err) => {
++                let line = format!("preparing a socket failed: {err}");
++                shared.host.log(Level::Warn, &line);
++                1
++            }
++        }
++    })
++}
++
++unsafe extern "C" fn on_lookup(
++    user: *const c_void,
++    host: *const c_char,
++    host_len: usize,
++    out: *mut c_char,
++    out_cap: usize,
++) -> i64 {
++    guarded(-1, || {
++        // SAFETY: Go passes the client's `user`, a name valid for this call and `out_cap`
++        // writable bytes.
++        let (shared, host, out) = unsafe {
++            (
++                shared(user),
++                text(host, host_len),
++                bytes_mut(out.cast(), out_cap),
++            )
++        };
++        let Some(found) = shared.host.lookup(host) else {
++            return -1;
++        };
++        let mut len = 0;
++        for ip in found {
++            let line = format!("{ip}\n");
++            let Some(room) = out.get_mut(len..len + line.len()) else {
++                break;
++            };
++            room.copy_from_slice(line.as_bytes());
++            len += line.len();
++        }
++        i64::try_from(len).unwrap_or(-1)
++    })
++}
++
++unsafe extern "C" fn on_log(user: *const c_void, level: i32, line: *const c_char, len: usize) {
++    guarded((), || {
++        // SAFETY: Go passes the client's `user` and a line valid for this call.
++        let (shared, line) = unsafe { (shared(user), text(line, len)) };
++        let level = match level {
++            0 => Level::Debug,
++            1 => Level::Info,
++            _ => Level::Warn,
++        };
++        shared.host.log(level, line);
++    });
++}
++
++unsafe extern "C" fn on_ready(user: *const c_void, conn: i64, directions: i32) {
++    guarded((), || {
++        // SAFETY: Go passes the client's `user`.
++        let shared = unsafe { shared(user) };
++        let Some(waiting) = lock(&shared.conns).get(&conn).cloned() else {
++            return;
++        };
++        if directions & READ != 0 {
++            waiting.read.wake_all();
++        }
++        if directions & WRITE != 0 {
++            waiting.write.wake_all();
++        }
++    });
++}
+diff --git a/schema/config-schema.json b/schema/config-schema.json
+index 0e3011ed..d0ffdcd7 100644
+--- a/schema/config-schema.json
++++ b/schema/config-schema.json
+@@ -537,7 +537,8 @@
+       "rematch",
+       "gost-relay",
+       "naive",
+-      "easytier"
++      "easytier",
++      "snowlink"
+     ],
+     "t2": [
+       "tailscale",
+diff --git a/xtask/src/layers.rs b/xtask/src/layers.rs
+index 8028bc1e..e318d7a1 100644
+--- a/xtask/src/layers.rs
++++ b/xtask/src/layers.rs
+@@ -89,6 +89,7 @@ const LAYERS: &[(&str, Opt, &[&str])] = &[
+             "concord-quic",
+             "concord-platform",
+             "concord-netstack",
++            "concord-tsnet",
+         ],
+     ),
+     (
+-- 
+2.43.0
+

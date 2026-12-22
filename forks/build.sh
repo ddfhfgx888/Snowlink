@@ -1,5 +1,5 @@
 #!/bin/sh
-# Cross-build the patched cores. Needs Go >= 1.26 and the repo root two levels above <name>/src.
+# Cross-build the patched cores. Needs Go >= 1.27 and the repo root two levels above <name>/src.
 # usage: ./build.sh mihomo|sing-box|xray [os/arch ...]
 # Default targets: linux/amd64 linux/arm64 linux/arm linux/mips linux/mipsle windows/amd64 windows/arm64 darwin/amd64 darwin/arm64 android/arm64 android/arm
 set -eu
@@ -27,7 +27,7 @@ for t in "$@"; do
     mihomo)
       out="$PWD/$name/build/mihomo-$os-$arname$ext"
       pkg=.
-      ver="${SNOWLINK_VERSION:-v1.19.34-snowlink.$shortrev}"
+      ver="${SNOWLINK_VERSION:-v1.19.35-snowlink.$shortrev}"
       ldflags="-s -w -X github.com/metacubex/mihomo/constant.Version=$ver -X 'github.com/metacubex/mihomo/constant.BuildTime=$builddate'"
       ;;
     sing-box)

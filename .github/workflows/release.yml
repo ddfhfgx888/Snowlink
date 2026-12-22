@@ -18,6 +18,15 @@ on:
 permissions:
   contents: read
 
+env:
+  # Xray, sing-box and mihomo at the commits in forks/PINS.txt need Go 1.27.
+  GO_VERSION: '1.27.5'
+  V2RAYNG_NDK: '30.0.16248370'
+  # What FlClash's own workflow builds with. Concord takes no other Go than this one.
+  FLCLASH_GO: '1.27.3'
+  FLCLASH_FLUTTER: '3.50.3'
+  FLCLASH_NDK: 'r28c'
+
 jobs:
   cores:
     name: Build Cores & Server (11 targets)
@@ -33,7 +42,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: ${{ env.GO_VERSION }}
           cache: true
 
       - name: Run protocol tests
@@ -103,7 +112,7 @@ jobs:
       - name: Publish v2rayN (win-x64) with bundled snowbox, snowxray, mihomo
         shell: pwsh
         run: |
-          dotnet publish forks/v2rayn/src/v2rayN/v2rayN/v2rayN.csproj -c Release -r win-x64 --self-contained false -o out/v2rayN-snowlink-win-x64
+          dotnet publish forks/v2rayn/src/v2rayN/v2rayN.Windows/v2rayN.Windows.csproj -c Release -r win-x64 --self-contained false -o out/v2rayN-snowlink-win-x64
           New-Item -ItemType Directory -Force -Path out/v2rayN-snowlink-win-x64/bin/sing_box, out/v2rayN-snowlink-win-x64/bin/xray, out/v2rayN-snowlink-win-x64/bin/mihomo | Out-Null
           Copy-Item release/cores/snowbox-windows-amd64.exe out/v2rayN-snowlink-win-x64/bin/sing_box/sing-box.exe
           Copy-Item release/cores/snowxray-windows-amd64.exe out/v2rayN-snowlink-win-x64/bin/xray/xray.exe
@@ -163,10 +172,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '26.15.1'
       - uses: pnpm/action-setup@v4
         with:
-          version: '12.18.0'
+          version: '12.30.1'
       - uses: actions/download-artifact@v4
         with:
           name: cores-and-tools
@@ -209,12 +218,19 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: ${{ env.GO_VERSION }}
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
+
+      - name: Install the SDK and NDK v2rayNG builds with
+        run: |
+          mgr="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$mgr" --channel=0 --install "ndk;$V2RAYNG_NDK" 'platforms;android-37.1' 'build-tools;37.0.0' > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$V2RAYNG_NDK" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$V2RAYNG_NDK" >> "$GITHUB_ENV"
 
       - name: Fetch and patch xray & v2rayng
         run: sh forks/fetch.sh xray v2rayng
@@ -222,11 +238,20 @@ jobs:
       - name: Build custom libv2ray.aar
         run: sh forks/v2rayng/build-libv2ray.sh
 
+      - name: Build the hev-socks5-tunnel libraries (VPN and root modes)
+        run: sh forks/v2rayng/build-hevtun.sh
+
       - name: Test and assemble v2rayNG APK
         run: |
           cd forks/v2rayng/src/V2rayNG
           chmod +x gradlew
           ./gradlew testFdroidDebugUnitTest assembleFdroidRelease
+          # The app loads all three at start-up; an APK without them builds but cannot connect.
+          for apk in app/build/outputs/apk/fdroid/release/*.apk; do
+            for lib in libgojni.so libhev-socks5-tunnel.so libhevsockstun.so; do
+              unzip -l "$apk" | grep -q "/$lib" || { echo "$apk lacks $lib" >&2; exit 1; }
+            done
+          done
 
       - uses: actions/upload-artifact@v4
         with:
@@ -243,14 +268,6 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/.ghcup /usr/share/miniconda
           df -h
 
-      - name: Ensure libclang is visible to Android NDK bindgen
-        run: |
-          sudo apt-get update && sudo apt-get install -y libclang-dev
-          libclang=$(find /usr/lib -name 'libclang.so*' -o -name 'libclang-*.so*' 2>/dev/null | head -n 1)
-          for d in /usr/local/lib/android/sdk/ndk/*/toolchains/llvm/prebuilt/linux-x86_64/lib; do
-            [ -d "$d" ] && [ -n "$libclang" ] && sudo ln -sf "$libclang" "$d/libclang.so"
-          done
-
       - uses: actions/checkout@v4
 
       - name: Fetch and patch FlClash
@@ -258,7 +275,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: forks/flclash/src/core/go.mod
+          go-version: ${{ env.FLCLASH_GO }}
 
       - uses: actions/setup-java@v4
         with:
@@ -267,23 +284,32 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.50.1'
+          flutter-version: ${{ env.FLCLASH_FLUTTER }}
           channel: stable
+
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: ${{ env.FLCLASH_NDK }}
+          add-to-path: true
+          link-to-sdk: true
 
       # Optional secrets sign the APKs as io.github.snowlink.flclash; without them Gradle uses
       # the debug key and the id gets FlClash's ".dev" suffix.
-      - name: Patch the embedded core and build the APKs
+      - name: Build the APKs
         env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           FLCLASH_KEYSTORE_B64: ${{ secrets.FLCLASH_KEYSTORE_B64 }}
           FLCLASH_STORE_PASSWORD: ${{ secrets.FLCLASH_STORE_PASSWORD }}
           FLCLASH_KEY_ALIAS: ${{ secrets.FLCLASH_KEY_ALIAS }}
         run: sh forks/flclash/build.sh android
 
-      - name: Test the snowlink share-link glue
+      - name: Test the snowlink outbound
         run: |
-          cd forks/flclash/src/core
-          go test -run 'Snowlink|ShareLink' .
-          go test github.com/metacubex/mihomo/common/convert github.com/metacubex/mihomo/adapter/outbound
+          cd forks/flclash/src/concord
+          (cd crates/tsnet/go && go vet -tags "$(tr '\n' ',' < omit-tags.txt)" . \
+            && go test -tags "$(tr '\n' ',' < omit-tags.txt)" -run 'TestStream|TestSession|TestOptions' .)
+          cargo test -p concord-config -p concord-proxy -p concord-tsnet snowlink
 
       - uses: actions/upload-artifact@v4
         with:
@@ -309,11 +335,11 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: forks/flclash/src/core/go.mod
+          go-version: ${{ env.FLCLASH_GO }}
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.50.1'
+          flutter-version: ${{ env.FLCLASH_FLUTTER }}
           channel: stable
 
       - name: Install appdmg
@@ -325,7 +351,10 @@ jobs:
         run: plutil -replace FLTEnableImpeller -bool NO forks/flclash/src/macos/Runner/Info.plist
 
       # Unsigned: first launch needs right-click > Open, or xattr -cr on the app.
-      - name: Patch the embedded core and package the dmg
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_26.3.app || sudo xcode-select -s /Applications/Xcode_26.2.app || true
+
+      - name: Package the dmg
         env:
           # Upstream's setting: the setup hook builds the Core for the host slice only.
           FLUTTER_MACOS_ARM64_ONLY: ${{ matrix.arch == 'arm64' }}
@@ -338,7 +367,7 @@ jobs:
 
   flclash-windows:
     name: Build FlClash Snowlink (Windows x64)
-    runs-on: windows-latest
+    runs-on: windows-2022
     defaults:
       run:
         shell: bash
@@ -352,14 +381,21 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: forks/flclash/src/core/go.mod
+          go-version: ${{ env.FLCLASH_GO }}
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.50.1'
-          channel: stable
+          flutter-version: ${{ env.FLCLASH_FLUTTER }}
+          channel: master
 
-      - name: Patch the embedded core and package installer + portable zip
+      # BoringSSL's x86_64 assembly needs NASM, its bindings libclang.
+      - name: Install NASM
+        run: |
+          choco install nasm --no-progress -y > /dev/null
+          echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+
+      - name: Package installer + portable zip
         run: sh forks/flclash/build.sh windows
 
       - uses: actions/upload-artifact@v4

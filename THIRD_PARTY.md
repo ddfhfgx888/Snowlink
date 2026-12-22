@@ -16,6 +16,7 @@ Patches and integrations under `forks/` follow the licenses of their respective 
 | `forks/v2rayn/` | [2dust/v2rayN](https://github.com/2dust/v2rayN) | **GPL-3.0** | Patches and distributed v2rayN builds are subject to GPL-3.0. |
 | `forks/v2rayng/` | [2dust/v2rayNG](https://github.com/2dust/v2rayNG) | **GPL-3.0** | Patches and distributed v2rayNG APKs are subject to GPL-3.0. |
 | `forks/clash-verge/` | [clash-verge-rev/clash-verge-rev](https://github.com/clash-verge-rev/clash-verge-rev) | **GPL-3.0** | Patches and distributed Clash Verge Rev builds are subject to GPL-3.0. |
+| `forks/flclash/` | [concord-net/FlClash](https://github.com/concord-net/FlClash) and [concord-net/concord](https://github.com/concord-net/concord) | **GPL-3.0** / **GPL-3.0-or-later** | Patches and distributed FlClash builds are subject to GPL-3.0. |
 | `forks/openclash/` | [vernesong/OpenClash](https://github.com/vernesong/OpenClash) | **MIT** | Helper scripts and YAML templates for OpenClash. Note that the mihomo core binary used by OpenClash is **GPL-3.0**. |
 
 Each subdirectory under `forks/` contains a `NOTICE` file detailing its upstream repository and license obligations.

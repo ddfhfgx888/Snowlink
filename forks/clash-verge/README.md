@@ -5,7 +5,7 @@ GPL-3.0，基于上游 `clash-verge-rev`（提交见 `../PINS.txt`），改动�
 
 ## 和官方版的区别
 
-- **内核**：`verge-mihomo` 和 `verge-mihomo-alpha` 两个槽位都是 snowlink mihomo（`v1.19.34-snowlink.<提交>`），设置里切哪个都一样。
+- **内核**：自带的 `verge-mihomo` 就是 snowlink mihomo（`v1.19.35-snowlink.<提交>`），设置里只有这一个内核。上游从 2.6 起不再内置 Mihomo Alpha，改为切换时现场下载官方版，那样会丢掉 snowlink，所以本版去掉了这个选项。
 - **导入 `snowlink://`**：
   - 在「订阅」页的导入框里粘贴一条或多条 `snowlink://` 链接（空格隔开）→ 导入，生成一个本地配置；
   - 或者直接点击/打开 `snowlink://` 链接（安装时注册了 `snowlink:` 协议），自动建一个单节点配置；
@@ -33,7 +33,7 @@ sh forks/clash-verge/build.sh x86_64-pc-windows-msvc dist/d20640f/kernels      #
 sh forks/clash-verge/build.sh aarch64-apple-darwin  dist/d20640f/kernels       # 只能在 Mac 上
 ```
 
-需要 Rust（rustup，会按 `rust-toolchain.toml` 装 1.100.0）、Node 24 + pnpm 12；Windows 还要 VS Build Tools（C++）。
+需要 Rust（rustup，会按 `rust-toolchain.toml` 装 1.100.1）、Node 26 + pnpm 12；Windows 还要 VS Build Tools（C++）。
 GitHub Actions 的 `clash-verge` 任务在 Windows / macOS（arm64、x64）/ Ubuntu 上各构建一次。
 
 ## 只换官方版的内核
