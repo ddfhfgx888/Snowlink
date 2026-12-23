@@ -21,6 +21,7 @@
 - **修复 v2rayNG 安装包缺少 HEV 隧道库**：之前的 APK 没有打包 `libhev-socks5-tunnel.so` 和 `libhevsockstun.so`，而应用默认使用它们建立 VPN。现在 CI 会编译并检查每个 APK 里都有。32 位 x86 的 APK 原来连 Xray 核心库也没有，一并补上。
 - **Clash Verge 去掉 Mihomo Alpha 选项**：上游改为切换时现场下载官方内核，会丢掉 snowlink。
 - v2rayN 里给 Xray 节点设置的旧式“多路复用”在新 Xray 上不起作用，只会有一条警告；snowlink 自带多路复用，不受影响。
+- **安卓版换了签名**：旧签名密钥已丢失，装过 v0.2.1 及以前安装包的手机要先卸载旧版（会清除应用内配置）再安装，之后重新导入订阅。以后的版本沿用新签名，可以直接覆盖升级。
 - 修复 Windows 版 FlClash 的自动构建（上游 Flutter 安装脚本依赖的 `unzip` 已从 Git for Windows 移除）。
 
 ### 代码复审修复
