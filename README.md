@@ -87,11 +87,14 @@ sudo bash install.sh
 
 | 平台 | 推荐客户端 | 下载文件名 | 状态 |
 |---|---|---|---|
-| **Windows** | v2rayN Snowlink / FlClash Snowlink / Clash Verge Snowlink | `v2rayN-snowlink-win-x64.zip`<br>`FlClash-Snowlink_*_windows-x64-*`<br>`Clash.Verge.Snowlink_*_x64-setup.exe` | 已测试 |
+| **Windows** | v2rayN Snowlink / FlClash Snowlink / Clash Verge Snowlink | `v2rayN-snowlink-win-x64.zip`<br>`FlClash-Snowlink_*-windows-amd64-*`<br>`Clash.Verge.Snowlink_*_x64-setup.exe` | 已测试 |
 | **macOS** | FlClash Snowlink / v2rayN Snowlink / Clash Verge Snowlink | `FlClash-Snowlink_*.dmg`<br>`v2rayN-snowlink-osx-{arm64,x64}.zip`<br>`Clash.Verge.Snowlink_*.dmg` | 已测试（未签名） |
 | **Android** | FlClash Snowlink / v2rayNG Snowlink | `FlClash-Snowlink_*.apk`<br>`v2rayNG_*.apk` | 已测试 |
 | **Linux** | Clash Verge Snowlink | `Clash.Verge.Snowlink_*.deb` | 已构建 |
 | **OpenWrt** | OpenClash + 定制 mihomo 内核 | `mihomo-linux-*` | x86_64 已实测，全架构已构建 |
+
+> [!NOTE]
+> 上表的“已测试”来自 v0.2.1 及以前。v0.3.0 把所有客户端移到了最新上游，编译与内核联通测试通过，界面和真机尚未重新测试。其中 FlClash 的内核从 mihomo 换成了 Concord，建议先在一台设备上试用。
 
 > [!TIP]
 > **macOS 首次打开提示「无法验证开发者」**：安装包未进行苹果商业签名，首次请 **右键应用 → 打开**，或在终端执行一次：
@@ -221,6 +224,8 @@ Download ready-made builds (with `SHA256SUMS`) from **[Latest Releases](https://
 | **Android** | FlClash / v2rayNG Snowlink | `FlClash-Snowlink_*.apk`, `v2rayNG_*.apk` |
 | **Linux** | Clash Verge Snowlink | `Clash.Verge.Snowlink_*.deb` |
 | **OpenWrt** | OpenClash + patched mihomo | `mihomo-linux-*` |
+
+> v0.3.0 moves every client to its latest upstream. Builds and core connectivity tests pass; the GUIs have not been re-tested on real devices. FlClash now runs on the Concord core instead of mihomo, so try it on one device first.
 
 1. Install and launch the client (on macOS, right-click → Open or run `xattr -cr /Applications/<App>.app`).
 2. Paste your **Adaptive Subscription URL** (recommended) or import the `snowlink://` link / QR code.

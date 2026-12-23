@@ -84,3 +84,5 @@
 - GitHub Actions 试编译（分支 `upstream-2026-12-22`，标签留空所以不发布，运行 51148046286 和 51153276816）：全部任务都至少成功过一次：三个内核和工具 11 个平台，v2rayN（Windows、macOS 双架构）、v2rayNG（四种 ABI，三个 .so 齐全，单测通过）、Clash Verge（Windows、Linux、macOS 双架构）、FlClash（Android、Windows、macOS 双架构）。试编译用的是公开仓库的旧 snowlink 内核，不含代码复审那次修复，所以这些产物只证明能编过，不要拿去发布。FlClash 的 macOS Intel 任务要一个多小时，不是卡死。
 
 没测：任何定制版的图形界面、真机、真实线路。FlClash 换了内核，建议先在一台设备上试用再替换。
+
+发版（v0.3.0 起）：带标签的 Actions 只生成**草稿**。CI 没有签名密钥，FlClash 的 APK 用一次性密钥签名（只为得到正式包名），v2rayNG 的 APK 没有签名；发布前要在有密钥的电脑上用 `apksigner` 重签、替换草稿里的 APK 和 `SHA256SUMS`，再公开。密钥必须和 v0.2.1 相同，否则手机上不能覆盖升级。证书 SHA-256：FlClash `315a58f6…76ddef`，v2rayNG `6d84f540…80443e`。

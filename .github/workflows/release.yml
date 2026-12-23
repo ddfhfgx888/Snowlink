@@ -2,6 +2,8 @@
 # least-privilege `contents: read` at top level and `contents: write` only on
 # `checksums-and-release`). Optional future signing (Android keystore, macOS
 # notarization) would require repository secrets if enabled.
+# A tagged run leaves a draft: re-sign the APKs with the project's keys (see forks/STATUS.md),
+# replace them and SHA256SUMS in the draft, then publish it.
 name: Build & Release snowlink Suite
 
 on:
@@ -11,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to create and publish (e.g. v0.1.0). Leave empty for a build-only run.'
+        description: 'Release tag to draft (e.g. v0.1.0). Leave empty for a build-only run.'
         required: false
         default: ''
 
@@ -294,13 +296,22 @@ jobs:
           add-to-path: true
           link-to-sdk: true
 
-      # Optional secrets sign the APKs as io.github.snowlink.flclash; without them Gradle uses
-      # the debug key and the id gets FlClash's ".dev" suffix.
+      # Without the project's key Gradle would sign with the debug key and add ".dev" to the app id.
+      # A throwaway key keeps the real id; the APKs are re-signed before the release is published.
+      - name: Make a throwaway signing key
+        env:
+          HAVE_KEY: ${{ secrets.FLCLASH_KEYSTORE_B64 != '' }}
+        run: |
+          [ "$HAVE_KEY" = true ] && exit 0
+          keytool -genkeypair -keystore "$RUNNER_TEMP/throwaway.jks" -storepass throwaway -keypass throwaway \
+            -alias snowlink -keyalg RSA -keysize 2048 -validity 30 -dname "CN=Throwaway CI key"
+          echo "THROWAWAY_B64=$(base64 -w0 "$RUNNER_TEMP/throwaway.jks")" >> "$GITHUB_ENV"
+
       - name: Build the APKs
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-          FLCLASH_KEYSTORE_B64: ${{ secrets.FLCLASH_KEYSTORE_B64 }}
-          FLCLASH_STORE_PASSWORD: ${{ secrets.FLCLASH_STORE_PASSWORD }}
+          FLCLASH_KEYSTORE_B64: ${{ secrets.FLCLASH_KEYSTORE_B64 || env.THROWAWAY_B64 }}
+          FLCLASH_STORE_PASSWORD: ${{ secrets.FLCLASH_STORE_PASSWORD || 'throwaway' }}
           FLCLASH_KEY_ALIAS: ${{ secrets.FLCLASH_KEY_ALIAS }}
         run: sh forks/flclash/build.sh android
 
@@ -406,7 +417,7 @@ jobs:
             forks/flclash/build/*.zip
 
   checksums-and-release:
-    name: Generate SHA256SUMS & Publish Release
+    name: Generate SHA256SUMS & Draft Release
     needs: [cores, v2rayn, v2rayn-macos, clash-verge, v2rayng, flclash, flclash-macos, flclash-windows]
     runs-on: ubuntu-latest
     permissions:
@@ -432,10 +443,11 @@ jobs:
           name: release-bundle-with-sha256sums
           path: dist-release/
 
-      - name: Publish GitHub Release
+      - name: Draft GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(inputs.tag, 'v')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           target_commitish: ${{ github.sha }}
+          draft: true
           files: dist-release/*
