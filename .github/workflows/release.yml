@@ -2,14 +2,13 @@
 # least-privilege `contents: read` at top level and `contents: write` only on
 # `checksums-and-release`). Optional future signing (Android keystore, macOS
 # notarization) would require repository secrets if enabled.
-# A tagged run leaves a draft: re-sign the APKs with the project's keys (see forks/STATUS.md),
+# A run with a tag leaves a draft: re-sign the APKs with the project's keys (see forks/STATUS.md),
 # replace them and SHA256SUMS in the draft, then publish it.
 name: Build & Release snowlink Suite
 
+# No tag trigger: publishing the draft creates the tag, which would start a second build and
+# overwrite the re-signed APKs.
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
@@ -444,10 +443,10 @@ jobs:
           path: dist-release/
 
       - name: Draft GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || startsWith(inputs.tag, 'v')
+        if: startsWith(inputs.tag, 'v')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
+          tag_name: ${{ inputs.tag }}
           target_commitish: ${{ github.sha }}
           draft: true
           files: dist-release/*
