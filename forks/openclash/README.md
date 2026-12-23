@@ -30,7 +30,7 @@ arm64 / arm / mipsle / mips 只交叉编译通过，**没在 OpenWrt 设备上�
     # 路由器上：
     cd /tmp && sha256sum mihomo-linux-arm64.gz          # 与 SHA256SUMS 对照
     gunzip -f mihomo-linux-arm64.gz && chmod 755 mihomo-linux-arm64
-    ./mihomo-linux-arm64 -v                              # 应打印 Mihomo Meta v1.19.34-snowlink.835da7b …，说明架构对
+    ./mihomo-linux-arm64 -v                              # 应打印 Mihomo Meta v1.19.35-snowlink.<提交> …，说明架构对
     /etc/init.d/openclash stop
     mkdir -p /etc/openclash/core
     [ -f /etc/openclash/core/clash_meta ] && [ ! -f /etc/openclash/core/clash_meta.orig ] && cp /etc/openclash/core/clash_meta /etc/openclash/core/clash_meta.orig

@@ -1,4 +1,4 @@
-From efa3864be4c8cabc3941dfe36341a1c8c353164a Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: snowlink <snowlink@localhost>
 Date: Sun, 29 Nov 2026 05:07:45 +0000
 Subject: [PATCH] Add snowlink editor and menu entry to the Avalonia desktop UI
@@ -12,10 +12,10 @@ Subject: [PATCH] Add snowlink editor and menu entry to the Avalonia desktop UI
  4 files changed, 198 insertions(+)
 
 diff --git a/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml b/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml
-index aad4e3b5..72e53878 100644
+index 03b9b8d7..6d1b0fb7 100644
 --- a/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml
 +++ b/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml
-@@ -701,6 +701,175 @@
+@@ -688,6 +688,175 @@
                          Width="400"
                          Margin="{StaticResource Margin4}" />
                  </Grid>
@@ -192,10 +192,10 @@ index aad4e3b5..72e53878 100644
                      x:Name="gridNaive"
                      Grid.Row="2"
 diff --git a/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml.cs b/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml.cs
-index db4994f2..084f79c4 100644
+index f6d52a69..5679c488 100644
 --- a/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml.cs
 +++ b/v2rayN/v2rayN.Desktop/Views/AddServerWindow.axaml.cs
-@@ -132,6 +132,22 @@ public partial class AddServerWindow : WindowBase<AddServerViewModel>
+@@ -131,6 +131,22 @@ public partial class AddServerWindow : WindowBase<AddServerViewModel>
                              this.Bind(ViewModel, vm => vm.SelectedSource.Password, v => v.txtId11.Text).DisposeWith(currentTypeDisposables);
                              break;
  
@@ -218,7 +218,7 @@ index db4994f2..084f79c4 100644
                          case EConfigType.Naive:
                              this.Bind(ViewModel, vm => vm.SelectedSource.Username, v => v.txtId12.Text).DisposeWith(currentTypeDisposables);
                              this.Bind(ViewModel, vm => vm.SelectedSource.Password, v => v.txtSecurity12.Text).DisposeWith(currentTypeDisposables);
-@@ -294,6 +310,17 @@ public partial class AddServerWindow : WindowBase<AddServerViewModel>
+@@ -292,6 +308,17 @@ public partial class AddServerWindow : WindowBase<AddServerViewModel>
                  gridFinalmask.IsVisible = false;
                  break;
  
@@ -237,7 +237,7 @@ index db4994f2..084f79c4 100644
                  gridNaive.IsVisible = true;
                  sepa2.IsVisible = false;
 diff --git a/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml b/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml
-index 208ae01d..d8a9c4cd 100644
+index af580f34..e213dc4e 100644
 --- a/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml
 +++ b/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml
 @@ -51,6 +51,7 @@
@@ -249,10 +249,10 @@ index 208ae01d..d8a9c4cd 100644
                      </MenuItem>
  
 diff --git a/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml.cs b/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml.cs
-index 650917b5..89051279 100644
+index be758d65..5a94a2bf 100644
 --- a/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml.cs
 +++ b/v2rayN/v2rayN.Desktop/Views/MainWindow.axaml.cs
-@@ -51,6 +51,7 @@ public partial class MainWindow : WindowBase<MainWindowViewModel>
+@@ -53,6 +53,7 @@ public partial class MainWindow : WindowBase<MainWindowViewModel>
              this.BindCommand(ViewModel, vm => vm.AddTuicServerCmd, v => v.menuAddTuicServer).DisposeWith(disposables);
              this.BindCommand(ViewModel, vm => vm.AddWireguardServerCmd, v => v.menuAddWireguardServer).DisposeWith(disposables);
              this.BindCommand(ViewModel, vm => vm.AddAnytlsServerCmd, v => v.menuAddAnytlsServer).DisposeWith(disposables);
@@ -261,5 +261,5 @@ index 650917b5..89051279 100644
              this.BindCommand(ViewModel, vm => vm.AddMasqueServerCmd, v => v.menuAddMasqueServer).DisposeWith(disposables);
              this.BindCommand(ViewModel, vm => vm.AddCustomServerCmd, v => v.menuAddCustomServer).DisposeWith(disposables);
 -- 
-2.55.0.windows.3
+2.43.0
 

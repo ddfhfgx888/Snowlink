@@ -1,9 +1,9 @@
 # name  repo  commit  date  branch  licence
-xray        https://github.com/XTLS/Xray-core                  c456141815359e1d2c00dfc673f5f26adf22fae2  2026-11-11  main    MPL-2.0
-mihomo      https://github.com/MetaCubeX/mihomo                0455d0d28c4526937380505153e65a843d8612e8  2026-11-11  Meta    GPL-3.0  (v1.19.34)
-clash-verge https://github.com/clash-verge-rev/clash-verge-rev d2e294ccceea752dc4931b8c3753378d7b0ec5c6  2026-11-14  dev     GPL-3.0
-v2rayn      https://github.com/2dust/v2rayN                    18de5da98ad08129583e0d0f6f1fb234c7f4aaa1  2026-11-14  master  GPL-3.0
-v2rayng     https://github.com/2dust/v2rayNG                   30431ec2c79051c1ee07f2666eae601771ebb31e  2026-11-28  master  GPL-3.0
+xray        https://github.com/XTLS/Xray-core                  9729c7bba631fe55fb2a0ffe9db135d14de64f98  2026-12-22  main    MPL-2.0
+mihomo      https://github.com/MetaCubeX/mihomo                af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0  2026-12-12  Meta    GPL-3.0  (v1.19.35)
+clash-verge https://github.com/clash-verge-rev/clash-verge-rev b0a3d70ccca4e804e1aa2ca10da1e1c7e9f87fa1  2026-12-22  dev     GPL-3.0  (2.6.1)
+v2rayn      https://github.com/2dust/v2rayN                    c7d410653685b9a656335ac69690d40bf219d141  2026-12-17  master  GPL-3.0  (8.0.6)
+v2rayng     https://github.com/2dust/v2rayNG                   c149b06cdcc7b548e83e2146be3cf268db8442b0  2026-12-18  master  GPL-3.0  (2.4.7; AndroidLibXrayLite 2588aa7d, hev-socks5-tunnel 74a76b9e)
 openclash   https://github.com/vernesong/OpenClash             e553e82e01c697aefbe1555261a503f425e00ccd  2026-10-11  master  MIT
-sing-box    https://github.com/SagerNet/sing-box               ba9101f82b6a89fe3763acd05c42bd94093d0719  2026-11-14  testing GPL-3.0+ (reference only)
-flclash     https://github.com/chen08209/FlClash               deba70d80d2af509171f9c6465de9d14719f0399  2026-11-26  main    GPL-3.0  (v0.9.5; core/Clash.Meta fea29264, plugins/prism_ui cae9a435)
+sing-box    https://github.com/SagerNet/sing-box               cc9605359138bf9ee3e35419292d3f47f40f065e  2026-12-22  testing GPL-3.0+ (v1.15.0-beta.4)
+flclash     https://github.com/concord-net/FlClash             d488ab617865816df06690b39a98f5a14c9b7f46  2026-12-21  main    GPL-3.0  (v0.9.7; concord 75f4014f, plugins/prism_ui c661c804)

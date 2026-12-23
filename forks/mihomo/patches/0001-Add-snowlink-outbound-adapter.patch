@@ -1,4 +1,4 @@
-From f9b5d256749ae1911fae64f29bdcd2c7f7ec61ac Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: snowlink <snowlink@localhost>
 Date: Sat, 14 Nov 2026 05:58:43 +0000
 Subject: [PATCH] Add snowlink outbound adapter
@@ -451,7 +451,7 @@ index 00000000..15498d6b
 +	return p[0]
 +}
 diff --git a/adapter/parser.go b/adapter/parser.go
-index 68bccdbf..2ab16b4f 100644
+index 065bcc27..d9aa588f 100644
 --- a/adapter/parser.go
 +++ b/adapter/parser.go
 @@ -167,6 +167,13 @@ func ParseProxy(mapping map[string]any, options ...ProxyOption) (C.Proxy, error)
@@ -503,7 +503,7 @@ index c71024c2..cb375c43 100644
  	MihomoName = "mihomo"
  )
 diff --git a/go.mod b/go.mod
-index 748fd5eb..5508b3c3 100644
+index 7784e969..3a43e8a4 100644
 --- a/go.mod
 +++ b/go.mod
 @@ -1,6 +1,6 @@
@@ -581,7 +581,7 @@ index 748fd5eb..5508b3c3 100644
 +
 +replace snowlink.local => ../../..
 diff --git a/go.sum b/go.sum
-index f1b11ab1..541af815 100644
+index 7c3b2fb9..5187285b 100644
 --- a/go.sum
 +++ b/go.sum
 @@ -1,6 +1,9 @@
@@ -1171,5 +1171,5 @@ index 00000000..16729150
 +	return def, errors.New("snowlink: udp-mode must be auto, off/tcp or force/udp")
 +}
 -- 
-2.55.0.windows.3
+2.43.0
 

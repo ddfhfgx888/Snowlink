@@ -1,9 +1,9 @@
 #!/bin/sh
-# Build "Clash Verge Snowlink" (Clash Verge Rev + patches/ + the snowlink mihomo as both sidecars).
+# Build "Clash Verge Snowlink" (Clash Verge Rev + patches/ + the snowlink mihomo as its sidecar).
 # usage: sh forks/clash-verge/build.sh <rust-target-triple> <kernels-dir> [src-dir]
 #   e.g. sh forks/clash-verge/build.sh x86_64-pc-windows-msvc dist/d20640f/kernels
 #        sh forks/clash-verge/build.sh aarch64-apple-darwin release/cores
-# Needs: Rust (rustup), Node 24 + pnpm, and on Linux the Tauri system packages.
+# Needs: Rust (rustup), Node 26 + pnpm, and on Linux the Tauri system packages.
 # Run `sh forks/fetch.sh clash-verge` first unless src-dir is an already patched tree.
 set -eu
 TRIPLE="$1"
@@ -23,10 +23,8 @@ esac
 
 # prebuild.mjs keeps sidecars that already exist, so the snowlink core is never replaced by an upstream download.
 mkdir -p src-tauri/sidecar
-for name in verge-mihomo verge-mihomo-alpha; do
-  cp "$KERNELS/$core" "src-tauri/sidecar/$name-$TRIPLE$ext"
-  chmod 755 "src-tauri/sidecar/$name-$TRIPLE$ext"
-done
+cp "$KERNELS/$core" "src-tauri/sidecar/verge-mihomo-$TRIPLE$ext"
+chmod 755 "src-tauri/sidecar/verge-mihomo-$TRIPLE$ext"
 "src-tauri/sidecar/verge-mihomo-$TRIPLE$ext" -v 2>/dev/null | grep -q snowlink \
   || echo "note: cannot run the $TRIPLE core here (cross build?), skipping the version check"
 

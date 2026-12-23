@@ -1,0 +1,85 @@
+From db47dcb3cc009faa301dff4712befbb378daf986 Mon Sep 17 00:00:00 2001
+From: snowlink <snowlink@localhost>
+Date: Tue, 22 Dec 2026 18:17:06 +0000
+Subject: [PATCH] Follow Xray-core after its features package was removed
+
+Upstream still builds against v26.12.11; the snowlink build links Xray main.
+---
+ libv2ray_main.go  | 20 +++++++++-----------
+ libv2ray_utils.go |  2 +-
+ 2 files changed, 10 insertions(+), 12 deletions(-)
+
+diff --git a/libv2ray_main.go b/libv2ray_main.go
+index 63db8ec..9c8f213 100644
+--- a/libv2ray_main.go
++++ b/libv2ray_main.go
+@@ -10,9 +10,9 @@ import (
+ 	"sync"
+ 
+ 	coreapplog "github.com/xtls/xray-core/app/log"
++	corestats "github.com/xtls/xray-core/app/stats"
+ 	corecommlog "github.com/xtls/xray-core/common/log"
+ 	core "github.com/xtls/xray-core/core"
+-	corestats "github.com/xtls/xray-core/features/stats"
+ 	coreserial "github.com/xtls/xray-core/infra/conf/serial"
+ 	_ "github.com/xtls/xray-core/main/distro/all"
+ 	browser_dialer "github.com/xtls/xray-core/transport/internet/browser_dialer"
+@@ -33,7 +33,7 @@ type CoreController struct {
+ 	mu            sync.Mutex
+ 	callback      CoreCallbackHandler
+ 	instance      *core.Instance
+-	stats         corestats.Manager
++	stats         *corestats.Instance
+ 	probeContext  context.Context
+ 	cancelProbes  context.CancelFunc
+ 	probes        sync.WaitGroup
+@@ -93,15 +93,13 @@ func InitCoreEnv(envPath string, key string) {
+ // NewCoreController initializes and returns a new CoreController instance
+ // Sets up the console log handler and associates it with the provided callback handler
+ func NewCoreController(s CoreCallbackHandler) *CoreController {
+-	// Register custom logger
+-	if err := coreapplog.RegisterHandlerCreator(
+-		coreapplog.LogType_Console,
+-		func(lt coreapplog.LogType, options coreapplog.HandlerCreatorOptions) (corecommlog.Handler, error) {
+-			return corecommlog.NewLogger(createStdoutLogWriter()), nil
+-		},
+-	); err != nil {
+-		log.Printf("Failed to register log handler: %v", err)
++	// Register custom logger. HandlerCreators is a plain map that core.New reads
++	// under coreInitMu.
++	coreInitMu.Lock()
++	coreapplog.HandlerCreators[coreapplog.LogType_Console] = func(coreapplog.LogType, coreapplog.HandlerCreatorOptions) (corecommlog.Handler, error) {
++		return corecommlog.NewLogger(createStdoutLogWriter()), nil
+ 	}
++	coreInitMu.Unlock()
+ 
+ 	return &CoreController{callback: s}
+ }
+@@ -146,7 +144,7 @@ func (x *CoreController) StartLoop(configContent string, tunFd int32) error {
+ 	}
+ 	x.instance = instance
+ 	x.probeContext, x.cancelProbes = context.WithCancel(context.Background())
+-	x.stats, _ = instance.GetFeature(corestats.ManagerType()).(corestats.Manager)
++	x.stats = instance.Stats
+ 	x.queueNotification(true)
+ 	return nil
+ }
+diff --git a/libv2ray_utils.go b/libv2ray_utils.go
+index c1e5766..bf672cd 100644
+--- a/libv2ray_utils.go
++++ b/libv2ray_utils.go
+@@ -11,10 +11,10 @@ import (
+ 	"strings"
+ 	"time"
+ 
++	corestats "github.com/xtls/xray-core/app/stats"
+ 	corenet "github.com/xtls/xray-core/common/net"
+ 	"github.com/xtls/xray-core/common/serial"
+ 	core "github.com/xtls/xray-core/core"
+-	corestats "github.com/xtls/xray-core/features/stats"
+ 	coreserial "github.com/xtls/xray-core/infra/conf/serial"
+ )
+ 
+-- 
+2.43.0
+

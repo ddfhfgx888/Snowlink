@@ -1,4 +1,4 @@
-From 3b03dc08c80caab04c0a92765d91b4a163aab1cc Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: snowlink <snowlink@localhost>
 Date: Sat, 14 Nov 2026 06:09:16 +0000
 Subject: [PATCH] Add snowlink:// URI parser and proxy type
@@ -15,10 +15,10 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  create mode 100644 src/utils/uri-parser/snowlink.ts
 
 diff --git a/src/components/profile/groups-editor-viewer.tsx b/src/components/profile/groups-editor-viewer.tsx
-index ddacd797..2a1e6f5c 100644
+index 45ecfdbe..d225de84 100644
 --- a/src/components/profile/groups-editor-viewer.tsx
 +++ b/src/components/profile/groups-editor-viewer.tsx
-@@ -908,6 +908,7 @@ export const GroupsEditorViewer = (props: Props) => {
+@@ -913,6 +913,7 @@ export const GroupsEditorViewer = (props: Props) => {
                            'Mieru',
                            'Masque',
                            'AnyTLS',
@@ -27,10 +27,10 @@ index ddacd797..2a1e6f5c 100644
                            'Relay',
                            'Selector',
 diff --git a/src/types/global.d.ts b/src/types/global.d.ts
-index c34125bc..7b733749 100644
+index ac26f9c8..f751b1b1 100644
 --- a/src/types/global.d.ts
 +++ b/src/types/global.d.ts
-@@ -717,6 +717,29 @@ interface IProxySnellConfig extends IProxyBaseConfig {
+@@ -696,6 +696,29 @@ interface IProxySnellConfig extends IProxyBaseConfig {
    udp?: boolean
    version?: number
  }
@@ -60,7 +60,7 @@ index c34125bc..7b733749 100644
  interface IProxyConfig
    extends IProxyBaseConfig,
      IProxyDirectConfig,
-@@ -726,6 +749,7 @@ interface IProxyConfig
+@@ -705,6 +728,7 @@ interface IProxyConfig
      IProxySshConfig,
      IProxyTrojanConfig,
      IProxyAnyTLSConfig,
@@ -68,7 +68,7 @@ index c34125bc..7b733749 100644
      IProxyTuicConfig,
      IProxyMieruConfig,
      IProxyMasqueConfig,
-@@ -748,6 +772,7 @@ interface IProxyConfig
+@@ -727,6 +751,7 @@ interface IProxyConfig
      | 'http'
      | 'trojan'
      | 'anytls'
@@ -255,5 +255,5 @@ index 00000000..c2cb1852
 +  return proxy
 +}
 -- 
-2.55.0.windows.3
+2.43.0
 

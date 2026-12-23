@@ -1,4 +1,4 @@
-From d2c0fb620195d7755da2d3bd8d27b83df2e7baf3 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: snowlink <snowlink@localhost>
 Date: Sat, 14 Nov 2026 06:10:57 +0000
 Subject: [PATCH] Add snowlink profile type, share-link import/export and
@@ -9,13 +9,13 @@ window yet: add via clipboard/subscription import of snowlink:// links.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- .../Singbox/CoreConfigSingboxServiceTests.cs  |  82 +++++++
+ .../Singbox/CoreConfigSingboxSnowlinkTests.cs |  81 +++++++
  .../ServiceLib.Tests/Fmt/FmtHandlerTests.cs   |  15 ++
  .../ServiceLib.Tests/Fmt/SnowlinkFmtTests.cs  |  73 +++++++
  v2rayN/ServiceLib/Enums/EConfigType.cs        |   1 +
  v2rayN/ServiceLib/Global.cs                   |   5 +-
- v2rayN/ServiceLib/Handler/ConfigHandler.cs    |  26 +++
  .../ServiceLib/Handler/CoreConfigHandler.cs   |  32 +++
+ .../Handler/Data/ConfigDbHandler.cs           |  26 +++
  v2rayN/ServiceLib/Handler/Fmt/FmtHandler.cs   |   5 +
  v2rayN/ServiceLib/Handler/Fmt/SnowlinkFmt.cs  | 201 ++++++++++++++++++
  .../Models/CoreConfigs/SingboxConfig.cs       |   1 +
@@ -25,34 +25,25 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  .../CoreConfig/V2ray/V2rayOutboundService.cs  |   9 +
  .../ViewModels/AddServerViewModel.cs          |  55 +++++
  .../ViewModels/MainWindowViewModel.cs         |   5 +
- v2rayN/v2rayN/Views/AddServerWindow.xaml      |  63 ++++++
- v2rayN/v2rayN/Views/AddServerWindow.xaml.cs   |  27 +++
- v2rayN/v2rayN/Views/MainWindow.xaml           |   4 +
- v2rayN/v2rayN/Views/MainWindow.xaml.cs        |   1 +
- 20 files changed, 625 insertions(+), 1 deletion(-)
+ .../v2rayN.Windows/Views/AddServerWindow.xaml |  63 ++++++
+ .../Views/AddServerWindow.xaml.cs             |  27 +++
+ v2rayN/v2rayN.Windows/Views/MainWindow.xaml   |   4 +
+ .../v2rayN.Windows/Views/MainWindow.xaml.cs   |   1 +
+ 20 files changed, 624 insertions(+), 1 deletion(-)
+ create mode 100644 v2rayN/ServiceLib.Tests/CoreConfig/Singbox/CoreConfigSingboxSnowlinkTests.cs
  create mode 100644 v2rayN/ServiceLib.Tests/Fmt/SnowlinkFmtTests.cs
  create mode 100644 v2rayN/ServiceLib/Handler/Fmt/SnowlinkFmt.cs
 
-diff --git a/v2rayN/ServiceLib.Tests/CoreConfig/Singbox/CoreConfigSingboxServiceTests.cs b/v2rayN/ServiceLib.Tests/CoreConfig/Singbox/CoreConfigSingboxServiceTests.cs
-index 2eafa963..050435e1 100644
---- a/v2rayN/ServiceLib.Tests/CoreConfig/Singbox/CoreConfigSingboxServiceTests.cs
-+++ b/v2rayN/ServiceLib.Tests/CoreConfig/Singbox/CoreConfigSingboxServiceTests.cs
-@@ -14,6 +14,11 @@ public class CoreConfigSingboxServiceTests
- 
-         await result.Success.Should().BeTrue().Because($"ret msg: {result.Msg}");
-         await result.Data.Should().NotBeNull();
-+        var dumpDir = Environment.GetEnvironmentVariable("SNOWLINK_DUMP_DIR");
-+        if (!string.IsNullOrEmpty(dumpDir))
-+        {
-+            File.WriteAllText(Path.Combine(dumpDir, "normal-socks.json"), result.Data!.ToString());
-+        }
- 
-         var singboxConfig = JsonUtils.Deserialize<SingboxConfig>(result.Data!.ToString());
-         await singboxConfig.Should().NotBeNull();
-@@ -21,6 +26,83 @@ public class CoreConfigSingboxServiceTests
-         await singboxConfig.inbounds.Should().Contain(i => i.type == nameof(EInboundProtocol.mixed));
-     }
- 
+diff --git a/v2rayN/ServiceLib.Tests/CoreConfig/Singbox/CoreConfigSingboxSnowlinkTests.cs b/v2rayN/ServiceLib.Tests/CoreConfig/Singbox/CoreConfigSingboxSnowlinkTests.cs
+new file mode 100644
+index 00000000..0d5b7ba1
+--- /dev/null
++++ b/v2rayN/ServiceLib.Tests/CoreConfig/Singbox/CoreConfigSingboxSnowlinkTests.cs
+@@ -0,0 +1,81 @@
++namespace ServiceLib.Tests.CoreConfig.Singbox;
++
++public class CoreConfigSingboxSnowlinkTests
++{
 +    [Test]
 +    public async Task GenerateClientConfigContent_SnowlinkNode_ShouldEmitUriOutboundWithoutTls()
 +    {
@@ -129,12 +120,9 @@ index 2eafa963..050435e1 100644
 +        var expectUri = $"snowlink://KEY@{host}:443?ports=443,8443&pin=P" + (sni == null ? string.Empty : "&sni=" + sni);
 +        await json.Should().Contain(expectUri);
 +    }
-+
-     [Test]
-     public async Task GenerateClientConfigContent_TunWithLoopbackPreSocks_ShouldKeepMixedInbound()
-     {
++}
 diff --git a/v2rayN/ServiceLib.Tests/Fmt/FmtHandlerTests.cs b/v2rayN/ServiceLib.Tests/Fmt/FmtHandlerTests.cs
-index 29a5d574..09db5a35 100644
+index 75f4771c..4e2f546e 100644
 --- a/v2rayN/ServiceLib.Tests/Fmt/FmtHandlerTests.cs
 +++ b/v2rayN/ServiceLib.Tests/Fmt/FmtHandlerTests.cs
 @@ -18,6 +18,7 @@ public class FmtHandlerTests
@@ -145,7 +133,7 @@ index 29a5d574..09db5a35 100644
          [EConfigType.Naive] = () => CreateNaiveProfile(false),
      };
  
-@@ -465,6 +466,20 @@ public class FmtHandlerTests
+@@ -451,6 +452,20 @@ public class FmtHandlerTests
          return item;
      }
  
@@ -258,7 +246,7 @@ index e1f8b436..f5ebb664 100644
      ProxyChain = 102,
  }
 diff --git a/v2rayN/ServiceLib/Global.cs b/v2rayN/ServiceLib/Global.cs
-index 7b9c0623..4f4b4369 100644
+index 879f34f4..d2e519f7 100644
 --- a/v2rayN/ServiceLib/Global.cs
 +++ b/v2rayN/ServiceLib/Global.cs
 @@ -248,7 +248,8 @@ public class Global
@@ -287,66 +275,8 @@ index 7b9c0623..4f4b4369 100644
          EConfigType.Naive,
          EConfigType.WireGuard,
          EConfigType.MASQUE,
-diff --git a/v2rayN/ServiceLib/Handler/ConfigHandler.cs b/v2rayN/ServiceLib/Handler/ConfigHandler.cs
-index b6c9ac2f..3ed626be 100644
---- a/v2rayN/ServiceLib/Handler/ConfigHandler.cs
-+++ b/v2rayN/ServiceLib/Handler/ConfigHandler.cs
-@@ -306,6 +306,7 @@ public static class ConfigHandler
-             EConfigType.TUIC => await AddTuicServer(config, item),
-             EConfigType.WireGuard => await AddWireguardServer(config, item),
-             EConfigType.Anytls => await AddAnytlsServer(config, item),
-+            EConfigType.Snowlink => await AddSnowlinkServer(config, item),
-             EConfigType.Naive => await AddNaiveServer(config, item),
-             EConfigType.MASQUE => await AddMasqueServer(config, item),
-             _ => -1,
-@@ -1037,6 +1038,29 @@ public static class ConfigHandler
-         return 0;
-     }
- 
-+    /// <summary>
-+    /// Add or edit a Snowlink server (sing-box core built with the snowlink outbound)
-+    /// </summary>
-+    public static async Task<int> AddSnowlinkServer(Config config, ProfileItem profileItem, bool toFile = true)
-+    {
-+        profileItem.ConfigType = EConfigType.Snowlink;
-+        if (profileItem.CoreType is not (ECoreType.sing_box or ECoreType.Xray or ECoreType.mihomo))
-+        {
-+            profileItem.CoreType = ECoreType.sing_box;
-+        }
-+
-+        profileItem.Address = profileItem.Address.TrimEx();
-+        profileItem.Password = profileItem.Password.TrimEx();
-+        profileItem.Network = string.Empty;
-+        profileItem.StreamSecurity = string.Empty;
-+        if (profileItem.Password.IsNullOrEmpty())
-+        {
-+            return -1;
-+        }
-+        await AddServerCommon(config, profileItem, toFile);
-+        return 0;
-+    }
-+
-     /// <summary>
-     /// Add or edit a Naive server
-     /// Validates and processes Naive-specific settings
-@@ -1799,6 +1823,7 @@ public static class ConfigHandler
-                 EConfigType.TUIC => await AddTuicServer(config, profileItem, false),
-                 EConfigType.WireGuard => await AddWireguardServer(config, profileItem, false),
-                 EConfigType.Anytls => await AddAnytlsServer(config, profileItem, false),
-+                EConfigType.Snowlink => await AddSnowlinkServer(config, profileItem, false),
-                 EConfigType.Naive => await AddNaiveServer(config, profileItem, false),
-                 EConfigType.MASQUE => await AddMasqueServer(config, profileItem, false),
-                 _ => -1,
-@@ -2122,6 +2147,7 @@ public static class ConfigHandler
-                     EConfigType.TUIC => await AddTuicServer(config, profileItem, false),
-                     EConfigType.WireGuard => await AddWireguardServer(config, profileItem, false),
-                     EConfigType.Anytls => await AddAnytlsServer(config, profileItem, false),
-+                    EConfigType.Snowlink => await AddSnowlinkServer(config, profileItem, false),
-                     EConfigType.Naive => await AddNaiveServer(config, profileItem, false),
-                     EConfigType.PolicyGroup or EConfigType.ProxyChain => await AddServerCommon(config, profileItem, false),
-                     EConfigType.Outbound => await AddCustomOutboundServer(config, profileItem, true, false),
 diff --git a/v2rayN/ServiceLib/Handler/CoreConfigHandler.cs b/v2rayN/ServiceLib/Handler/CoreConfigHandler.cs
-index a68a9552..ca9a547d 100644
+index c1300053..d7d02991 100644
 --- a/v2rayN/ServiceLib/Handler/CoreConfigHandler.cs
 +++ b/v2rayN/ServiceLib/Handler/CoreConfigHandler.cs
 @@ -21,6 +21,10 @@ public static class CoreConfigHandler
@@ -395,6 +325,64 @@ index a68a9552..ca9a547d 100644
      private static async Task<RetResult> GenerateClientCustomConfig(ProfileItem node, string? fileName)
      {
          var ret = new RetResult();
+diff --git a/v2rayN/ServiceLib/Handler/Data/ConfigDbHandler.cs b/v2rayN/ServiceLib/Handler/Data/ConfigDbHandler.cs
+index cc13ab13..3b575936 100644
+--- a/v2rayN/ServiceLib/Handler/Data/ConfigDbHandler.cs
++++ b/v2rayN/ServiceLib/Handler/Data/ConfigDbHandler.cs
+@@ -71,6 +71,7 @@ public static class ConfigDbHandler
+             EConfigType.TUIC => await AddTuicServer(item),
+             EConfigType.WireGuard => await AddWireguardServer(item),
+             EConfigType.Anytls => await AddAnytlsServer(item),
++            EConfigType.Snowlink => await AddSnowlinkServer(item),
+             EConfigType.Naive => await AddNaiveServer(item),
+             EConfigType.MASQUE => await AddMasqueServer(item),
+             _ => -1,
+@@ -734,6 +735,29 @@ public static class ConfigDbHandler
+         return 0;
+     }
+ 
++    /// <summary>
++    /// Add or edit a Snowlink server (sing-box core built with the snowlink outbound)
++    /// </summary>
++    public static async Task<int> AddSnowlinkServer(ProfileItem profileItem, bool toFile = true)
++    {
++        profileItem.ConfigType = EConfigType.Snowlink;
++        if (profileItem.CoreType is not (ECoreType.sing_box or ECoreType.Xray or ECoreType.mihomo))
++        {
++            profileItem.CoreType = ECoreType.sing_box;
++        }
++
++        profileItem.Address = profileItem.Address.TrimEx();
++        profileItem.Password = profileItem.Password.TrimEx();
++        profileItem.Network = string.Empty;
++        profileItem.StreamSecurity = string.Empty;
++        if (profileItem.Password.IsNullOrEmpty())
++        {
++            return -1;
++        }
++        await AddServerCommon(profileItem, toFile);
++        return 0;
++    }
++
+     /// <summary>
+     /// Add or edit a Naive server
+     /// Validates and processes Naive-specific settings
+@@ -1505,6 +1529,7 @@ public static class ConfigDbHandler
+                 EConfigType.TUIC => await AddTuicServer(profileItem, false),
+                 EConfigType.WireGuard => await AddWireguardServer(profileItem, false),
+                 EConfigType.Anytls => await AddAnytlsServer(profileItem, false),
++                EConfigType.Snowlink => await AddSnowlinkServer(profileItem, false),
+                 EConfigType.Naive => await AddNaiveServer(profileItem, false),
+                 EConfigType.MASQUE => await AddMasqueServer(profileItem, false),
+                 _ => -1,
+@@ -1859,6 +1884,7 @@ public static class ConfigDbHandler
+                     EConfigType.TUIC => await AddTuicServer(profileItem, false),
+                     EConfigType.WireGuard => await AddWireguardServer(profileItem, false),
+                     EConfigType.Anytls => await AddAnytlsServer(profileItem, false),
++                    EConfigType.Snowlink => await AddSnowlinkServer(profileItem, false),
+                     EConfigType.Naive => await AddNaiveServer(profileItem, false),
+                     EConfigType.MASQUE => await AddMasqueServer(profileItem, false),
+                     EConfigType.PolicyGroup or EConfigType.ProxyChain => await AddServerCommon(profileItem, false),
 diff --git a/v2rayN/ServiceLib/Handler/Fmt/FmtHandler.cs b/v2rayN/ServiceLib/Handler/Fmt/FmtHandler.cs
 index f2210464..0136f25f 100644
 --- a/v2rayN/ServiceLib/Handler/Fmt/FmtHandler.cs
@@ -638,10 +626,10 @@ index 5bbd7b90..c3bcc37a 100644
      public string? security { get; set; }
      public int? alter_id { get; set; }
 diff --git a/v2rayN/ServiceLib/Models/CoreConfigs/V2rayConfig.cs b/v2rayN/ServiceLib/Models/CoreConfigs/V2rayConfig.cs
-index 6b2c65ac..94cbe55b 100644
+index f619e234..18d79b6c 100644
 --- a/v2rayN/ServiceLib/Models/CoreConfigs/V2rayConfig.cs
 +++ b/v2rayN/ServiceLib/Models/CoreConfigs/V2rayConfig.cs
-@@ -154,6 +154,8 @@ public class Outboundsettings4Ray
+@@ -155,6 +155,8 @@ public class Outboundsettings4Ray
  
      public int? workers { get; set; }
  
@@ -692,7 +680,7 @@ index 455e0e18..cedfa425 100644
                      {
                          outbound.username = _node.Username;
 diff --git a/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs b/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs
-index 47f9ce0c..8dfd57d1 100644
+index ac096880..9136eca5 100644
 --- a/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs
 +++ b/v2rayN/ServiceLib/Services/CoreConfig/V2ray/V2rayOutboundService.cs
 @@ -188,6 +188,15 @@ public partial class CoreConfigV2rayService
@@ -712,10 +700,10 @@ index 47f9ce0c..8dfd57d1 100644
                      {
                          var address = _node.Address;
 diff --git a/v2rayN/ServiceLib/ViewModels/AddServerViewModel.cs b/v2rayN/ServiceLib/ViewModels/AddServerViewModel.cs
-index 76965f5a..3f0fbc6d 100644
+index c85e03a2..1580d172 100644
 --- a/v2rayN/ServiceLib/ViewModels/AddServerViewModel.cs
 +++ b/v2rayN/ServiceLib/ViewModels/AddServerViewModel.cs
-@@ -112,6 +112,27 @@ public partial class AddServerViewModel : MyReactiveObject, ICloseable
+@@ -114,6 +114,27 @@ public partial class AddServerViewModel : MyReactiveObject, ICloseable
      [Reactive]
      public partial string WarpAddress { get; set; }
  
@@ -743,7 +731,7 @@ index 76965f5a..3f0fbc6d 100644
      [Reactive]
      public partial string Network { get; set; }
  
-@@ -413,6 +434,23 @@ public partial class AddServerViewModel : MyReactiveObject, ICloseable
+@@ -424,6 +445,23 @@ public partial class AddServerViewModel : MyReactiveObject, ICloseable
          WarpPrivateKey = protocolExtra.WarpPrivateKey ?? string.Empty;
          WarpAddress = protocolExtra.WarpAddress ?? string.Empty;
  
@@ -767,7 +755,7 @@ index 76965f5a..3f0fbc6d 100644
          RawHeaderType = transport.RawHeaderType ?? Global.None;
          Host = transport.Host ?? string.Empty;
          Path = transport.Path ?? string.Empty;
-@@ -589,6 +627,23 @@ public partial class AddServerViewModel : MyReactiveObject, ICloseable
+@@ -600,6 +638,23 @@ public partial class AddServerViewModel : MyReactiveObject, ICloseable
              WarpPublicKey = WarpPublicKey.NullIfEmpty(),
              WarpPrivateKey = WarpPrivateKey.NullIfEmpty(),
              WarpAddress = WarpAddress.NullIfEmpty(),
@@ -792,10 +780,10 @@ index 76965f5a..3f0fbc6d 100644
          SelectedSource.SetTransportExtra(transport);
  
 diff --git a/v2rayN/ServiceLib/ViewModels/MainWindowViewModel.cs b/v2rayN/ServiceLib/ViewModels/MainWindowViewModel.cs
-index 547f859c..2d8b40cd 100644
+index a676fb1a..ad9decd0 100644
 --- a/v2rayN/ServiceLib/ViewModels/MainWindowViewModel.cs
 +++ b/v2rayN/ServiceLib/ViewModels/MainWindowViewModel.cs
-@@ -31,6 +31,7 @@ public partial class MainWindowViewModel : MyReactiveObject
+@@ -32,6 +32,7 @@ public partial class MainWindowViewModel : MyReactiveObject
      public ReactiveCommand<RxVoid, RxVoid> AddTuicServerCmd { get; }
      public ReactiveCommand<RxVoid, RxVoid> AddWireguardServerCmd { get; }
      public ReactiveCommand<RxVoid, RxVoid> AddAnytlsServerCmd { get; }
@@ -803,7 +791,7 @@ index 547f859c..2d8b40cd 100644
      public ReactiveCommand<RxVoid, RxVoid> AddNaiveServerCmd { get; }
      public ReactiveCommand<RxVoid, RxVoid> AddMasqueServerCmd { get; }
      public ReactiveCommand<RxVoid, RxVoid> AddCustomServerCmd { get; }
-@@ -137,6 +138,10 @@ public partial class MainWindowViewModel : MyReactiveObject
+@@ -139,6 +140,10 @@ public partial class MainWindowViewModel : MyReactiveObject
          {
              await AddServerAsync(EConfigType.Anytls);
          });
@@ -814,11 +802,11 @@ index 547f859c..2d8b40cd 100644
          AddNaiveServerCmd = ReactiveCommand.CreateFromTask(async () =>
          {
              await AddServerAsync(EConfigType.Naive);
-diff --git a/v2rayN/v2rayN/Views/AddServerWindow.xaml b/v2rayN/v2rayN/Views/AddServerWindow.xaml
-index 846b6aa6..fcf20099 100644
---- a/v2rayN/v2rayN/Views/AddServerWindow.xaml
-+++ b/v2rayN/v2rayN/Views/AddServerWindow.xaml
-@@ -897,6 +897,69 @@
+diff --git a/v2rayN/v2rayN.Windows/Views/AddServerWindow.xaml b/v2rayN/v2rayN.Windows/Views/AddServerWindow.xaml
+index ed4f8eec..dabc04f8 100644
+--- a/v2rayN/v2rayN.Windows/Views/AddServerWindow.xaml
++++ b/v2rayN/v2rayN.Windows/Views/AddServerWindow.xaml
+@@ -882,6 +882,69 @@
                          Margin="{StaticResource Margin4}"
                          Style="{StaticResource DefTextBox}" />
                  </Grid>
@@ -888,11 +876,11 @@ index 846b6aa6..fcf20099 100644
                  <Grid
                      x:Name="gridNaive"
                      Grid.Row="2"
-diff --git a/v2rayN/v2rayN/Views/AddServerWindow.xaml.cs b/v2rayN/v2rayN/Views/AddServerWindow.xaml.cs
-index ee900d1b..a30b6047 100644
---- a/v2rayN/v2rayN/Views/AddServerWindow.xaml.cs
-+++ b/v2rayN/v2rayN/Views/AddServerWindow.xaml.cs
-@@ -131,6 +131,22 @@ public partial class AddServerWindow
+diff --git a/v2rayN/v2rayN.Windows/Views/AddServerWindow.xaml.cs b/v2rayN/v2rayN.Windows/Views/AddServerWindow.xaml.cs
+index 12b292fa..ce9acb7f 100644
+--- a/v2rayN/v2rayN.Windows/Views/AddServerWindow.xaml.cs
++++ b/v2rayN/v2rayN.Windows/Views/AddServerWindow.xaml.cs
+@@ -130,6 +130,22 @@ public partial class AddServerWindow
                              this.Bind(ViewModel, vm => vm.SelectedSource.Password, v => v.txtId11.Text).DisposeWith(currentTypeDisposables);
                              break;
  
@@ -915,7 +903,7 @@ index ee900d1b..a30b6047 100644
                          case EConfigType.Naive:
                              this.Bind(ViewModel, vm => vm.SelectedSource.Username, v => v.txtId12.Text).DisposeWith(currentTypeDisposables);
                              this.Bind(ViewModel, vm => vm.SelectedSource.Password, v => v.txtSecurity12.Text).DisposeWith(currentTypeDisposables);
-@@ -282,6 +298,17 @@ public partial class AddServerWindow
+@@ -292,6 +308,17 @@ public partial class AddServerWindow
                  gridFinalmask.Visibility = Visibility.Collapsed;
                  break;
  
@@ -933,10 +921,10 @@ index ee900d1b..a30b6047 100644
              case EConfigType.Naive:
                  gridNaive.Visibility = Visibility.Visible;
                  sepa2.Visibility = Visibility.Collapsed;
-diff --git a/v2rayN/v2rayN/Views/MainWindow.xaml b/v2rayN/v2rayN/Views/MainWindow.xaml
-index 00d4bf68..caebfeb3 100644
---- a/v2rayN/v2rayN/Views/MainWindow.xaml
-+++ b/v2rayN/v2rayN/Views/MainWindow.xaml
+diff --git a/v2rayN/v2rayN.Windows/Views/MainWindow.xaml b/v2rayN/v2rayN.Windows/Views/MainWindow.xaml
+index c5403e47..e9c8c86f 100644
+--- a/v2rayN/v2rayN.Windows/Views/MainWindow.xaml
++++ b/v2rayN/v2rayN.Windows/Views/MainWindow.xaml
 @@ -133,6 +133,10 @@
                                      x:Name="menuAddAnytlsServer"
                                      Height="{StaticResource MenuItemHeight}"
@@ -948,11 +936,11 @@ index 00d4bf68..caebfeb3 100644
                                  <MenuItem
                                      x:Name="menuAddNaiveServer"
                                      Height="{StaticResource MenuItemHeight}"
-diff --git a/v2rayN/v2rayN/Views/MainWindow.xaml.cs b/v2rayN/v2rayN/Views/MainWindow.xaml.cs
-index 6c9052ae..946e7466 100644
---- a/v2rayN/v2rayN/Views/MainWindow.xaml.cs
-+++ b/v2rayN/v2rayN/Views/MainWindow.xaml.cs
-@@ -45,6 +45,7 @@ public partial class MainWindow
+diff --git a/v2rayN/v2rayN.Windows/Views/MainWindow.xaml.cs b/v2rayN/v2rayN.Windows/Views/MainWindow.xaml.cs
+index 499ec5f6..7a6ea2d0 100644
+--- a/v2rayN/v2rayN.Windows/Views/MainWindow.xaml.cs
++++ b/v2rayN/v2rayN.Windows/Views/MainWindow.xaml.cs
+@@ -46,6 +46,7 @@ public partial class MainWindow
              this.BindCommand(ViewModel, vm => vm.AddTuicServerCmd, v => v.menuAddTuicServer).DisposeWith(disposables);
              this.BindCommand(ViewModel, vm => vm.AddWireguardServerCmd, v => v.menuAddWireguardServer).DisposeWith(disposables);
              this.BindCommand(ViewModel, vm => vm.AddAnytlsServerCmd, v => v.menuAddAnytlsServer).DisposeWith(disposables);
@@ -961,5 +949,5 @@ index 6c9052ae..946e7466 100644
              this.BindCommand(ViewModel, vm => vm.AddMasqueServerCmd, v => v.menuAddMasqueServer).DisposeWith(disposables);
              this.BindCommand(ViewModel, vm => vm.AddCustomServerCmd, v => v.menuAddCustomServer).DisposeWith(disposables);
 -- 
-2.55.0.windows.3
+2.43.0
 

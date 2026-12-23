@@ -1,4 +1,4 @@
-From 5591aede84c4006b599df26c621127ff35ab9b9a Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: snowlink <snowlink@localhost>
 Date: Sat, 28 Nov 2026 06:51:32 +0000
 Subject: [PATCH] Add snowlink protocol import/export, editor and libXray
@@ -21,7 +21,7 @@ Subject: [PATCH] Add snowlink protocol import/export, editor and libXray
  create mode 100644 V2rayNG/app/src/test/java/com/v2ray/ang/fmt/SnowlinkFmtTest.kt
 
 diff --git a/V2rayNG/app/src/main/AndroidManifest.xml b/V2rayNG/app/src/main/AndroidManifest.xml
-index da0e3dd..4e378de 100644
+index 7d815ede..1e26165f 100644
 --- a/V2rayNG/app/src/main/AndroidManifest.xml
 +++ b/V2rayNG/app/src/main/AndroidManifest.xml
 @@ -122,6 +122,10 @@
@@ -36,10 +36,10 @@ index da0e3dd..4e378de 100644
              android:name=".ui.mobile.server.ServerCustomConfigActivity"
              android:exported="false"
 diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/AppConfig.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/AppConfig.kt
-index d68aaeb..5d73599 100644
+index 22eb5a7e..aa734096 100644
 --- a/V2rayNG/app/src/main/java/com/v2ray/ang/AppConfig.kt
 +++ b/V2rayNG/app/src/main/java/com/v2ray/ang/AppConfig.kt
-@@ -229,6 +229,7 @@ object AppConfig {
+@@ -231,6 +231,7 @@ object AppConfig {
      const val HYSTERIA = "hysteria://"
      const val HYSTERIA2 = "hysteria2://"
      const val MASQUE = "masque://"
@@ -48,7 +48,7 @@ index d68aaeb..5d73599 100644
      const val V2RAYNFMTS = "v2rayn://"
  
 diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/core/CoreOutboundBuilder.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/core/CoreOutboundBuilder.kt
-index 2ebc60c..2bc028b 100644
+index 6067ac4a..5472e502 100644
 --- a/V2rayNG/app/src/main/java/com/v2ray/ang/core/CoreOutboundBuilder.kt
 +++ b/V2rayNG/app/src/main/java/com/v2ray/ang/core/CoreOutboundBuilder.kt
 @@ -9,6 +9,7 @@ import com.v2ray.ang.enums.EConfigType
@@ -92,7 +92,7 @@ index 2ebc60c..2bc028b 100644
          val outboundBean = createInitOutbound(EConfigType.MASQUE) ?: return null
          profileItem.network = NetworkType.MASQUE.type
 diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/dto/V2rayConfig.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/dto/V2rayConfig.kt
-index 671b96d..57c846d 100644
+index 671b96d1..57c846de 100644
 --- a/V2rayNG/app/src/main/java/com/v2ray/ang/dto/V2rayConfig.kt
 +++ b/V2rayNG/app/src/main/java/com/v2ray/ang/dto/V2rayConfig.kt
 @@ -101,6 +101,8 @@ data class V2rayConfig(
@@ -105,7 +105,7 @@ index 671b96d..57c846d 100644
              data class WireGuardBean(
                  var publicKey: String = "",
 diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/enums/EConfigType.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/enums/EConfigType.kt
-index f987470..d10aeba 100644
+index f9874700..d10aebaf 100644
 --- a/V2rayNG/app/src/main/java/com/v2ray/ang/enums/EConfigType.kt
 +++ b/V2rayNG/app/src/main/java/com/v2ray/ang/enums/EConfigType.kt
 @@ -16,6 +16,7 @@ enum class EConfigType(val value: Int, val protocolScheme: String) {
@@ -118,7 +118,7 @@ index f987470..d10aeba 100644
      CUSTOM_OUTBOUND(103, AppConfig.CUSTOM);
 diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/fmt/SnowlinkFmt.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/fmt/SnowlinkFmt.kt
 new file mode 100644
-index 0000000..126fd96
+index 00000000..126fd962
 --- /dev/null
 +++ b/V2rayNG/app/src/main/java/com/v2ray/ang/fmt/SnowlinkFmt.kt
 @@ -0,0 +1,114 @@
@@ -237,7 +237,7 @@ index 0000000..126fd96
 +    }
 +}
 diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/handler/AngConfigManager.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/handler/AngConfigManager.kt
-index 686a509..af1d16f 100644
+index 1d560998..03e006d5 100644
 --- a/V2rayNG/app/src/main/java/com/v2ray/ang/handler/AngConfigManager.kt
 +++ b/V2rayNG/app/src/main/java/com/v2ray/ang/handler/AngConfigManager.kt
 @@ -18,6 +18,7 @@ import com.v2ray.ang.fmt.CustomOutboundFmt
@@ -265,10 +265,10 @@ index 686a509..af1d16f 100644
              }
          } catch (e: Exception) {
 diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/MainActivity.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/MainActivity.kt
-index 61b533d..4e9f001 100644
+index 8e0cabc8..974c9675 100644
 --- a/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/MainActivity.kt
 +++ b/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/main/MainActivity.kt
-@@ -32,6 +32,7 @@ import com.v2ray.ang.ui.mobile.server.ServerGroupActivity
+@@ -37,6 +37,7 @@ import com.v2ray.ang.ui.mobile.server.ServerGroupActivity
  import com.v2ray.ang.ui.mobile.server.ServerHttpActivity
  import com.v2ray.ang.ui.mobile.server.ServerHysteria2Activity
  import com.v2ray.ang.ui.mobile.server.ServerMasqueActivity
@@ -276,7 +276,7 @@ index 61b533d..4e9f001 100644
  import com.v2ray.ang.ui.mobile.server.ServerProxyChainActivity
  import com.v2ray.ang.ui.mobile.server.ServerShadowsocksActivity
  import com.v2ray.ang.ui.mobile.server.ServerSocksActivity
-@@ -203,6 +204,7 @@ open class MainActivity : HelperBaseComponentActivity() {
+@@ -216,6 +217,7 @@ open class MainActivity : HelperBaseComponentActivity() {
              EConfigType.WIREGUARD.value -> Intent(this, ServerWireguardActivity::class.java)
              EConfigType.HYSTERIA2.value -> Intent(this, ServerHysteria2Activity::class.java)
              EConfigType.MASQUE.value -> Intent(this, ServerMasqueActivity::class.java)
@@ -284,7 +284,7 @@ index 61b533d..4e9f001 100644
              else -> Intent(this, ServerHttpActivity::class.java).apply {
                  putExtra("createConfigType", createConfigType)
              }
-@@ -247,6 +249,7 @@ open class MainActivity : HelperBaseComponentActivity() {
+@@ -252,6 +254,7 @@ open class MainActivity : HelperBaseComponentActivity() {
              EConfigType.WIREGUARD -> ServerWireguardActivity::class.java
              EConfigType.HYSTERIA2 -> ServerHysteria2Activity::class.java
              EConfigType.MASQUE -> ServerMasqueActivity::class.java
@@ -294,7 +294,7 @@ index 61b533d..4e9f001 100644
          val intent = Intent(this, activityClass).apply {
 diff --git a/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/server/ServerSnowlinkActivity.kt b/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/server/ServerSnowlinkActivity.kt
 new file mode 100644
-index 0000000..5c6afc8
+index 00000000..5c6afc83
 --- /dev/null
 +++ b/V2rayNG/app/src/main/java/com/v2ray/ang/ui/mobile/server/ServerSnowlinkActivity.kt
 @@ -0,0 +1,118 @@
@@ -418,7 +418,7 @@ index 0000000..5c6afc8
 +}
 diff --git a/V2rayNG/app/src/test/java/com/v2ray/ang/fmt/SnowlinkFmtTest.kt b/V2rayNG/app/src/test/java/com/v2ray/ang/fmt/SnowlinkFmtTest.kt
 new file mode 100644
-index 0000000..81dc81a
+index 00000000..81dc81a8
 --- /dev/null
 +++ b/V2rayNG/app/src/test/java/com/v2ray/ang/fmt/SnowlinkFmtTest.kt
 @@ -0,0 +1,48 @@
@@ -471,5 +471,5 @@ index 0000000..81dc81a
 +    }
 +}
 -- 
-2.55.0.windows.3
+2.43.0
 

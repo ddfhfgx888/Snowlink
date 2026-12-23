@@ -1,7 +1,7 @@
 #!/bin/sh
 # Check that a snowbox binary accepts the configs v2rayN generates for Snowlink profiles
 # (clash_api, tun, dns, ... need the right build tags).
-# 1) dump configs:  SNOWLINK_DUMP_DIR=/tmp/dump dotnet test --project v2rayn/src/v2rayN/ServiceLib.Tests/ServiceLib.Tests.csproj -c Release --treenode-filter '/*/*/CoreConfigSingboxServiceTests/*Snowlink*'
+# 1) dump configs:  SNOWLINK_DUMP_DIR=/tmp/dump dotnet test --project v2rayn/src/v2rayN/ServiceLib.Tests/ServiceLib.Tests.csproj -c Release --treenode-filter '/*/*/CoreConfigSingboxSnowlinkTests/*'
 # 2) check:         sh verify-snowbox.sh <snowbox-linux-amd64> /tmp/dump
 # Placeholder credentials in the dumps are replaced with random valid ones; any non-zero `check` is a failure.
 set -u

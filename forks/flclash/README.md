@@ -1,7 +1,7 @@
 # FlClash Snowlink (Android, Windows, macOS)
 
-FlClash (Flutter GUI; the mihomo core is built in: gomobile AAR on Android, FlClashCore on the
-desktop) with the snowlink outbound. Upstream v0.9.5, pinned in `../PINS.txt`.
+FlClash (a Flutter GUI) with the snowlink outbound. Upstream v0.9.7, pinned in `../PINS.txt`.
+Since 2026-12-14 its core is Concord, written in Rust, no longer a mihomo fork.
 
 - Installs next to the stock FlClash. Android id `io.github.snowlink.flclash`, label
   "FlClash Snowlink". Desktop name "FlClash Snowlink"; Windows data dir
@@ -11,13 +11,17 @@ desktop) with the snowlink outbound. Upstream v0.9.5, pinned in `../PINS.txt`.
   stops or replaces the stock app's helper and Core.
 - On the desktop it registers only `flclash://`: `clash://` stays with the Clash client already
   installed (Clash Verge on this PC).
-- Core: FlClash's own Clash.Meta fork at the pinned submodule commit, plus `../mihomo/patches`
-  (the `type: snowlink` outbound) and `core-patches/` (snowlink:// in the share-link converter).
-  Version string `v1.19.34-snowlink.<rev>`.
+- Core: Concord at the pinned submodule commit, plus `submodule-patches/concord`. Concord already
+  ships one Go library, its Tailscale node (`crates/tsnet/go`, built as `libconcord_tsnet`). The
+  snowlink client (`snowlink.local/api`) is compiled into that same library, so there is one Go
+  runtime and nothing more to package; `crates/tsnet/src/snowlink.rs` calls it and
+  `crates/proxy/src/snowlink.rs` is the outbound. A core built without the library refuses
+  snowlink nodes, which is why `build.sh` sets `CONCORD_TSNET_REQUIRED=1`.
+- Node keys are those of the snowlink mihomo core. `dialer-proxy` on a snowlink node is refused
+  with a message, as there.
 - `snowlink://` links: Profiles > + > Link, paste one (or several, one per line). Each becomes
-  `type: snowlink` with the whole link kept as `uri:`, so the core's own parser reads every
-  parameter. Sharing a proxy turns it back into its link (only for proxies that came from a link:
-  explicit `server`/`key`/... fields have no single link form).
+  `type: snowlink` with the whole link kept as `uri:`, so the snowlink client's own parser reads
+  every parameter. Sharing a proxy turns it back into its link.
 - Subscriptions: add the snowlink server's subscription URL as a normal profile link, or open
   `flclash://install-config?url=<urlencoded>`. FlClash's User-Agent contains `clash-verge`, so the
   adaptive endpoint answers with mihomo YAML.
@@ -36,18 +40,15 @@ See the header of `build.sh` for toolchains and signing. CI: the `flclash`, `flc
 
 Patches:
 
-- `patches/0001-*.patch`, FlClash repo: Go wrapper share-link encode and test, Dart scheme list
-  and YAML editor schema, the identity changes above (Android, Windows runner and installer, macOS,
-  Linux, Rust helper), update check off, `core/go.mod` requiring `snowlink.local` (replace
-  `../../../..` = repo root from `forks/flclash/src/core`; `build.sh` makes it absolute).
-- `core-patches/0001-*.patch`, `core/Clash.Meta`: `common/convert` snowlink case and test.
+- `patches/0001-*.patch`, FlClash repo: Dart scheme list, node form, YAML editor schema, the
+  identity changes above (Android, Windows runner and installer, macOS, Linux, Rust helper) and
+  the update check off. The User-Agent stays `FlClash/...`, which subscription servers match.
+- `submodule-patches/concord/0001-*.patch`, the `concord` submodule: see Core above. Its `go.mod`
+  replaces `snowlink.local` by the repo root (`../../../../../../..` from
+  `forks/flclash/src/concord/crates/tsnet/go`); `SNOWLINK_ROOT` names another checkout.
 
 ## Windows host notes (local builds)
 
 - Flutter's scripts need `pwsh` on PATH: run them from PowerShell, not Git Bash.
-- rquickjs (in `plugins/rust_api`) runs bindgen for Android, and Windows NDKs ship no
-  `libclang.dll`. The 2026-11-29 build used the one from the PyPI `libclang` 18.1.1 wheel, copied into
-  the NDK's `toolchains/llvm/prebuilt/windows-x86_64/lib`, plus the NDK's `lib/clang/19/include`
-  copied to `lib/clang/18/include` inside the rquickjs-sys crate directory (libclang resolves its
-  resource dir relative to the build script's cwd). Linux and macOS NDKs need none of this.
+- The core needs NASM, LLVM (`LIBCLANG_PATH`) and a MinGW gcc for cgo.
 - Windows packaging uses Inno Setup 6 (`INNO_SETUP_PATH`).

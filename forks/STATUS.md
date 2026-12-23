@@ -64,3 +64,23 @@
 - 成品（`dist/d20640f/`，SHA256 已写入 SHA256SUMS）：`android/FlClash-Snowlink_0.9.5_{arm64-v8a,armeabi-v7a,x86_64}-d20640f.apk`（自签名，以后升级需使用同一签名密钥）、`FlClash-Snowlink_0.9.5_windows-x64-{setup,portable}-d20640f.{exe,zip}`。核心版本串 v1.19.34-snowlink.d20640f，链接的 snowlink 源码是 d20640f。
 - 已测：Go 单测（转换器、分享链接往返）；Android x86_64 模拟器（Android 17）上：订阅导入、snowlink:// 粘贴导入、IPv4/IPv6 节点延迟测试、VPN（TUN）模式流量经服务端正常出口。Windows 包只编译打包、检查了版本信息与内核版本串，没有在本机运行（会装 helper 服务、改系统代理）。macOS 只有 release.yml 的 `flclash-macos` 任务（arm64 + Intel，未签名），没在 Mac 上跑过；Linux 只改了 helper/打包名，没出包。真机 arm64/armv7 没测。
 - 本机构建坑：Windows 版 NDK 不带 libclang.dll（rquickjs 的 bindgen 要用），见 flclash/README.md。
+
+## 2026-12-22 所有定制版移到最新上游
+固定提交见 `PINS.txt`：mihomo 1.19.35、Xray 主线（12-22）、sing-box 1.15.0-beta.4、v2rayN 8.0.6、v2rayNG 2.4.7、Clash Verge Rev 2.6.1、FlClash 0.9.7；OpenClash 没有新版本。`fetch.sh` 已从空目录重跑，补丁全部能打上。
+
+移植时要知道的上游变化（下次升级先看这里）：
+- **Xray**：`features/` 包和各包 `init` 里的自注册都没了，出站要在 `core/creators.go` 里登记；`infra/conf/snowlink.go` 仍在 `xray.go` 的加载表里。旧的 `mux` 字段被忽略（只有警告），新写法是 `settings.multiplex`。需要 Go 1.27。
+- **sing-box**：出站生命周期变成 `Start(stage, scope)`。签名不对时编译照样通过、只是永远不被调用，所以 `protocol/snowlink` 里有编译期接口断言，别删。
+- **v2rayN**：WPF 工程目录改名 `v2rayN.Windows`。
+- **v2rayNG**：核心库固定在子模块 `AndroidLibXrayLite` 的提交上，它还按旧 Xray 写，补丁在 `v2rayng/submodule-patches/`。上游仓库不带 hev-socks5-tunnel 的 .so，由 `v2rayng/build-hevtun.sh` 编译；从代码和旧工作流看，v0.2.1 及以前的 APK 漏了这两个库，x86 的 APK 连 Xray 核心库都没有。现在四种 ABI 都编，CI 会检查。
+- **Clash Verge**：上游不再内置 Alpha 内核，切换时才下载官方版，所以补丁去掉了 Alpha 选项，只剩 `verge-mihomo` 一个 sidecar。
+- **FlClash**：12-14 起内核从 mihomo 分支换成 Rust 的 Concord（GPL-3.0-or-later）。snowlink 出站重写，补丁在 `flclash/submodule-patches/concord/`：Go 客户端编进 Concord 自带的 `libconcord_tsnet`（全进程只有一个 Go 运行时），Rust 侧在 `crates/tsnet/src/snowlink.rs` 和 `crates/proxy/src/snowlink.rs`。这个库只认 Go 1.27.3。Concord 自己有一套规则检查（`cargo test -p xtask`）：新常量要登记出处、任务要经 `Tasks` 启动。发布用的 `xtask dist` 拒绝工作区以外的源码目录，所以 `build.sh` 先把 `api/`、`core/` 复制到 `concord/crates/tsnet/snowlink`。
+
+已测（Linux x64 沙箱，回环）：
+- mihomo、snowbox、snowxray、Concord 四个真实二进制配真实 `snowlink-server`：60 MB 下载逐字节一致、上传、20 次短连接、SOCKS5 UDP 各种包长都通过。Concord 另测了 UDP 单模式、60 路并发、错误密钥、服务端停掉再起来（1 秒内恢复）。
+- 单测：mihomo / Xray / sing-box 的 snowlink 用例；v2rayN ServiceLib.Tests 593 项；Clash Verge Rust 304 项、前端 44 项；Concord 配置与代理相关用例；FlClash 里受改名影响的用例。FlClash 的更新提示用例在本版必然失败，因为更新检查被关掉了。
+- 测试坑：沙箱里 `NO_PROXY` 含 127.0.0.1 时 curl 会绕过代理直连，必须 `--noproxy ''`，并先确认代理没开时会失败。
+- FlClash 内核另按发布方式（`xtask dist`，Linux x64）编过一次，联通测试同样通过。
+- GitHub Actions 试编译（分支 `upstream-2026-12-22`，标签留空所以不发布，运行 51148046286 和 51153276816）：全部任务都至少成功过一次：三个内核和工具 11 个平台，v2rayN（Windows、macOS 双架构）、v2rayNG（四种 ABI，三个 .so 齐全，单测通过）、Clash Verge（Windows、Linux、macOS 双架构）、FlClash（Android、Windows、macOS 双架构）。试编译用的是公开仓库的旧 snowlink 内核，不含代码复审那次修复，所以这些产物只证明能编过，不要拿去发布。FlClash 的 macOS Intel 任务要一个多小时，不是卡死。
+
+没测：任何定制版的图形界面、真机、真实线路。FlClash 换了内核，建议先在一台设备上试用再替换。
