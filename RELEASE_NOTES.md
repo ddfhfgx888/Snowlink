@@ -42,7 +42,7 @@ v2rayNG 补上了 VPN 要用的 HEV 隧道库。
 | 平台 | 文件 |
 |---|---|
 | Windows | `v2rayN-snowlink-win-x64.zip`、`FlClash-Snowlink_*-windows-amd64-setup.exe` 或 `Clash.Verge.Snowlink_*_x64-setup.exe` |
-| macOS | Apple 芯片选 `arm64` / `aarch64`，Intel 选 `amd64` / `x64` |
+| macOS | Apple 芯片：`v2rayN-snowlink-osx-arm64.zip`（FlClash 和 Clash Verge 稍后补传）；Intel：文件名带 `amd64` 或 `x64` 的包 |
 | Linux 桌面 | `Clash.Verge.Snowlink_*_amd64.deb` |
 | Android | `FlClash-Snowlink_*_arm64-v8a-*.apk` 或 `v2rayNG_*_arm64-v8a.apk` |
 | OpenWrt、已有客户端 | 对应架构的 `mihomo-*`、`snowbox-*`、`snowxray-*`，加 `replace-core-*` |
