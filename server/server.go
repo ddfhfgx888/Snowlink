@@ -69,7 +69,7 @@ type Server struct {
 	hedges    map[hedgeKey]int64
 	hedgeGC   int64
 	sessions  map[*mux.Session]string
-	quicConns map[*quic.Conn]string
+	quicConns map[*quic.Conn]struct{} // every accepted connection, authenticated or not
 	userStats map[string]*userCounter
 	closed    atomic.Bool
 	wg        sync.WaitGroup
@@ -132,7 +132,7 @@ func New(cfg *Config) (*Server, error) {
 		budget:    &mux.Budget{Limit: int64(cfg.Limits.MemoryMB) << 20},
 		logger:    log.New(os.Stderr, "", log.LstdFlags),
 		sessions:  map[*mux.Session]string{},
-		quicConns: map[*quic.Conn]string{},
+		quicConns: map[*quic.Conn]struct{}{},
 		userStats: map[string]*userCounter{},
 		h3Sem:     make(chan struct{}, max(cfg.Limits.MaxFallbacks, 1)),
 	}
@@ -385,23 +385,37 @@ func (s *Server) StatsAddr() net.Addr {
 	return s.statsAddr
 }
 
-// Shutdown stops accepting new connections, drains active TCP mux sessions
-// until ctx expires or all sessions exit, then closes all remaining resources.
+// Shutdown stops accepting new connections, waits until no proxy stream is
+// running or ctx expires, then closes everything. Idle connections do not
+// count: clients keep them open on purpose and reconnect by themselves.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.closed.Store(true)
 	s.mu.Lock()
-	ls := s.listeners
-	s.listeners = nil
+	var stop, keep []io.Closer
+	for _, l := range s.listeners {
+		switch q := l.(type) {
+		case *quicListener:
+			// streams of established connections still need the socket (and the
+			// port-hopping rules, which are not a net.Listener either)
+			q.stopAccepting()
+			keep = append(keep, l)
+		case *hopRules:
+			keep = append(keep, l)
+		default:
+			stop = append(stop, l)
+		}
+	}
+	s.listeners = keep
 	for sess := range s.sessions {
 		sess.Drain()
 	}
 	s.mu.Unlock()
-	for _, l := range ls {
+	for _, l := range stop {
 		l.Close()
 	}
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
-	for s.nSessions.Load() > 0 {
+	for s.nStreams.Load() > 0 {
 		select {
 		case <-ctx.Done():
 			return s.Close()
@@ -418,15 +432,17 @@ func (s *Server) Close() error {
 		s.cfg.acme.stop()
 	}
 	s.mu.Lock()
+	// QUIC connections first: their close message still needs the UDP socket.
+	// Without it clients only notice after a timeout.
+	for qc := range s.quicConns {
+		qc.CloseWithError(0, "server closing")
+	}
 	for _, l := range s.listeners {
 		l.Close()
 	}
 	s.listeners = nil
 	for sess := range s.sessions {
 		sess.Close()
-	}
-	for qc := range s.quicConns {
-		qc.CloseWithError(0, "server closing")
 	}
 	s.mu.Unlock()
 	if s.h3Fallback != nil {
@@ -521,6 +537,18 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// acceptRetryable reports whether a listener is worth another try. Errors of the
+// operating system (out of descriptors or memory, connection aborted, network
+// down) pass; a closed or broken socket does not come back.
+func acceptRetryable(err error) bool {
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.EBADF) || errors.Is(err, syscall.EINVAL) {
+		return false
+	}
+	var ne net.Error
+	var no syscall.Errno
+	return errors.As(err, &no) || errors.As(err, &ne) && ne.Timeout()
+}
+
 func (s *Server) acceptLoop(ln net.Listener) {
 	defer s.wg.Done()
 	var delay time.Duration
@@ -530,15 +558,18 @@ func (s *Server) acceptLoop(ln net.Listener) {
 			if s.closed.Load() {
 				return
 			}
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() || errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) {
+			if acceptRetryable(err) {
 				if delay == 0 {
 					delay = 5 * time.Millisecond
+					s.logf(2, "accept %s: %v (retrying)", ln.Addr(), err)
 				} else if delay < time.Second {
 					delay *= 2
 				}
 				time.Sleep(delay)
 				continue
+			}
+			if !errors.Is(err, net.ErrClosed) {
+				s.logf(3, "accept %s: %v (listener stopped)", ln.Addr(), err)
 			}
 			return
 		}
@@ -817,15 +848,36 @@ func (s *Server) relayTCP(st Stream) {
 	st.SynAck()
 	done := make(chan struct{})
 	go func() {
-		io.Copy(up, st) // client -> target (uses Stream.WriteTo)
-		if tc, ok := up.(*net.TCPConn); ok {
+		_, err := io.Copy(up, st) // client -> target (uses Stream.WriteTo)
+		if tc, ok := up.(*net.TCPConn); ok && err == nil {
 			tc.CloseWrite()
 		} else {
+			// The client is gone, not just done sending: a half-close would leave
+			// the connection (and this stream) hanging until the target speaks.
 			up.Close()
 		}
 		close(done)
 	}()
+	downDone := make(chan struct{})
+	if g, ok := st.(interface{ Done() <-chan struct{} }); ok {
+		// A QUIC client that closes sends a normal end of stream for its own
+		// direction and refuses ours, so the copy above sees no error.
+		go func() {
+			select {
+			case <-downDone:
+				return
+			case <-g.Done():
+			}
+			<-done // everything the client sent still goes out
+			select {
+			case <-downDone:
+			default:
+				up.Close()
+			}
+		}()
+	}
 	_, err = io.Copy(st, up) // target -> client (uses Stream.ReadFrom)
+	close(downDone)
 	if err != nil {
 		st.Reset(frame.CodeCancel, "")
 		up.Close()
@@ -859,6 +911,7 @@ func (s *Server) speed(st Stream) {
 			k = n
 		}
 		if _, err := st.Write(buf[:k]); err != nil {
+			st.Reset(frame.CodeCancel, "")
 			return
 		}
 		n -= k
@@ -869,7 +922,7 @@ func (s *Server) speed(st Stream) {
 }
 
 type udpCacheEntry struct {
-	ap  netip.AddrPort
+	ap  netip.AddrPort // invalid: could not be resolved
 	exp time.Time
 }
 
@@ -938,15 +991,21 @@ func (s *Server) relayUDP(st Stream) {
 			aps, err := s.resolveTarget(ctx, target)
 			cancel()
 			if err != nil {
-				continue
+				// remember it for a moment: a lookup can take 5 s, and doing it
+				// again for every packet would hold up the association's other
+				// destinations all the time
+				ent = udpCacheEntry{exp: time.Now().Add(5 * time.Second)}
+			} else {
+				ent = udpCacheEntry{ap: aps[0], exp: now.Add(60 * time.Second)}
 			}
-			ent = udpCacheEntry{ap: aps[0], exp: now.Add(60 * time.Second)}
 			if len(cache) > 1024 {
 				cache = map[string]udpCacheEntry{}
 			}
 			cache[target] = ent
 		}
-		pc.WriteToUDPAddrPort(rb[k:l], ent.ap)
+		if ent.ap.IsValid() {
+			pc.WriteToUDPAddrPort(rb[k:l], ent.ap)
+		}
 	}
 }
 

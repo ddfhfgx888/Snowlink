@@ -173,6 +173,13 @@ func (st *Stream) peekChunkLocked() *chunk {
 	return &st.rbuf[st.rhead]
 }
 
+func (st *Stream) tailChunkLocked() *chunk {
+	if st.rcount == 0 {
+		return nil
+	}
+	return &st.rbuf[(st.rhead+st.rcount-1)%len(st.rbuf)]
+}
+
 func (st *Stream) popChunkLocked() chunk {
 	c := st.rbuf[st.rhead]
 	st.rbuf[st.rhead] = chunk{}
@@ -202,7 +209,15 @@ func (st *Stream) push(buf *[]byte, n int) error {
 		return nil
 	}
 	st.gotData = true
-	st.pushChunkLocked(chunk{buf: buf, end: n})
+	// Small frames share a buffer: each one keeping its own 16 KiB made a slow
+	// reader hold up to 16384 times the memory that windows and budget count.
+	if t := st.tailChunkLocked(); t != nil && n <= pool.FrameSize-t.end {
+		copy((*t.buf)[t.end:], (*buf)[:n])
+		t.end += n
+		pool.Put(buf)
+	} else {
+		st.pushChunkLocked(chunk{buf: buf, end: n})
+	}
 	st.rlen += n
 	st.sess.cfg.Budget.add(n)
 	st.mu.Unlock()
@@ -228,6 +243,7 @@ func (st *Stream) afterReadLocked(n int) uint32 {
 		if cfg.Budget.allow(int64(grow)) {
 			st.rwin += grow
 			inc += grow
+			st.sess.growFor(st.rwin)
 			if l := min(st.rwin, maxLearnedWindow); l > st.sess.learned.Load() {
 				st.sess.learned.Store(l)
 			}
@@ -255,6 +271,7 @@ func (st *Stream) boostLocked() uint32 {
 	inc := target - st.rwin
 	st.rwin = target
 	st.rgranted += uint64(inc)
+	st.sess.growFor(st.rwin)
 	return inc
 }
 

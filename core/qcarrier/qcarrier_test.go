@@ -70,7 +70,11 @@ func TestWaitSynAckTransientTimeoutDoesNotBrickStream(t *testing.T) {
 		if err != nil {
 			return
 		}
-		ss, err := AcceptStream(context.Background(), conn)
+		qs, err := conn.AcceptStream(context.Background())
+		if err != nil {
+			return
+		}
+		ss, err := ReadHeader(conn, qs)
 		if err != nil {
 			return
 		}

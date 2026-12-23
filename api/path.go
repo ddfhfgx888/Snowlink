@@ -67,6 +67,8 @@ type path struct {
 	mu        sync.Mutex
 	sessions  []*psess
 	dialing   int
+	dialDone  chan struct{} // closed and replaced whenever a dial ends
+	dialErr   error         // result of the last dial that ended
 	fails     int
 	downUntil time.Time
 	backoff   time.Duration
@@ -79,7 +81,7 @@ type path struct {
 }
 
 func newPath(c *Client, host string, port int) *path {
-	p := &path{c: c, host: host, port: port, h: 70}
+	p := &path{c: c, host: host, port: port, h: 70, dialDone: make(chan struct{})}
 	p.udp = newUDPCtl(p)
 	return p
 }
@@ -110,6 +112,21 @@ func (p *path) liveSessions() int {
 	return n
 }
 
+// usable reports whether new streams can be served right now without dialing,
+// even while failed dials keep the path in backoff.
+func (p *path) usable() bool {
+	p.mu.Lock()
+	for _, s := range p.sessions {
+		if s.s.Err() == nil && !s.s.Draining() {
+			p.mu.Unlock()
+			return true
+		}
+	}
+	p.mu.Unlock()
+	_, udp := p.udp.counts()
+	return udp
+}
+
 func (p *path) recordHS(ok bool) {
 	p.hs = append(p.hs, ok)
 	if len(p.hs) > 20 {
@@ -117,23 +134,23 @@ func (p *path) recordHS(ok bool) {
 	}
 }
 
-// dialSession dials, handshakes and adds a session to the pool.
-func (p *path) dialSession(ctx context.Context) (*psess, error) {
+// dialReserved dials, handshakes and adds a session to the pool. The caller has
+// already counted the dial in p.dialing (in the same critical section in which
+// it checked PoolMax, so that a burst of streams cannot overshoot it).
+func (p *path) dialReserved(ctx context.Context) (_ *psess, err error) {
 	c := p.c
-	if t := c.rejectedAt.Load(); t != 0 && time.Since(time.Unix(0, t)) < 30*time.Second {
-		return nil, ErrAuth // do not hammer a server that just refused the key
-	}
-	p.mu.Lock()
-	p.dialing++
-	c.mu.Lock()
-	gen := c.gen
-	c.mu.Unlock()
-	p.mu.Unlock()
 	defer func() {
 		p.mu.Lock()
 		p.dialing--
+		p.dialErr = err
+		close(p.dialDone)
+		p.dialDone = make(chan struct{})
 		p.mu.Unlock()
 	}()
+	if t := c.rejectedAt.Load(); t != 0 && time.Since(time.Unix(0, t)) < 30*time.Second {
+		return nil, ErrAuth // do not hammer a server that just refused the key
+	}
+	gen := c.currentGen()
 	ctx, cancel := context.WithTimeout(ctx, c.cfg.DialTimeout)
 	defer cancel()
 	addrs, err := c.resolve(ctx, p.host)
@@ -165,7 +182,7 @@ func (p *path) dialSession(ctx context.Context) (*psess, error) {
 		FirstStreamWindow:  2 << 20,
 		FirstSessionWindow: 4 << 20,
 		MaxStreamWindow:    32 << 20,
-		MaxSessionWindow:   32 << 20,
+		MaxSessionWindow:   64 << 20,
 		Padding:            !c.cfg.NoPadding,
 		InnerTLSPad:        !c.cfg.NoPadding,
 		StallTimeout:       3 * time.Second, // spec §6: path-level stall
@@ -188,13 +205,20 @@ func (p *path) dialSession(ctx context.Context) (*psess, error) {
 	p.mu.Unlock()
 	c.logf(LogDebug, "connected %s", p.endpoint())
 	go func() {
-		<-s.Closed()
-		// The server sends a frame as soon as it accepted the key. A session
-		// that completed TLS and ended without ever receiving one was treated
-		// as a web visitor: the site either answered in HTTP or kept waiting
-		// for a request.
-		if !sessConfirmed(s) && !c.isClosed() {
-			c.rejectedAt.Store(time.Now().UnixNano())
+		select {
+		case <-s.Confirmed():
+			c.keyAccepted()
+			return
+		case <-s.Closed():
+		}
+		if sessConfirmed(s) {
+			c.keyAccepted()
+			return
+		}
+		if c.isClosed() || c.currentGen() != gen || s.Draining() {
+			return // we closed it ourselves
+		}
+		if c.sessionUnanswered(s.Err()) {
 			c.logf(LogError, "%s: server did not accept the key (answered as a web site)", p.endpoint())
 		}
 	}()
@@ -373,11 +397,9 @@ func (p *path) reset() {
 	p.udp.reset()
 }
 
-// pickSession returns the least-loaded usable session, dialing if needed.
-func (p *path) pickSession(ctx context.Context, avoid any) (*psess, error) {
-	p.mu.Lock()
-	var best *psess
-	total := 0
+// bestLocked returns the least-loaded session a new stream may use (nil if
+// none) and the number of live sessions. p.mu must be held.
+func (p *path) bestLocked(avoid any) (best *psess, total int) {
 	for _, s := range p.sessions {
 		if s.s.Err() != nil || s.s.Draining() || any(s.s) == avoid {
 			continue
@@ -390,7 +412,57 @@ func (p *path) pickSession(ctx context.Context, avoid any) (*psess, error) {
 			best = s
 		}
 	}
-	grow := best != nil && (best.s.NumStreams() > 0 || best.busy()) && total+p.dialing < p.c.cfg.PoolMax
+	return best, total
+}
+
+// connect makes a new connection. When the pool is full it waits for one of
+// the dials already running instead.
+func (p *path) connect(ctx context.Context, avoid any) (*psess, error) {
+	for waited := false; ; waited = true {
+		p.mu.Lock()
+		best, total := p.bestLocked(avoid)
+		if waited && best != nil {
+			p.mu.Unlock()
+			return best, nil
+		}
+		if waited && p.dialing == 0 && p.dialErr != nil && !errors.Is(p.dialErr, context.Canceled) && !errors.Is(p.dialErr, ErrClosed) {
+			err := p.dialErr
+			p.mu.Unlock()
+			return nil, err
+		}
+		if p.dialing == 0 || total+p.dialing < p.c.cfg.PoolMax {
+			p.dialing++
+			p.mu.Unlock()
+			return p.dialReserved(ctx)
+		}
+		done := p.dialDone
+		p.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// ownDialWait is how long a stream waits for a connection of its own while it
+// could use an existing one: TCP and TLS take two to three round trips, one
+// lost handshake packet a second more.
+func ownDialWait(rtt time.Duration) time.Duration {
+	return min(max(6*rtt, time.Second), 3*time.Second)
+}
+
+// pickSession returns the least-loaded usable session, dialing if needed.
+func (p *path) pickSession(ctx context.Context, avoid any) (*psess, error) {
+	p.mu.Lock()
+	best, total := p.bestLocked(avoid)
+	if best == nil {
+		p.mu.Unlock()
+		return p.connect(ctx, avoid)
+	}
+	// While dials keep failing, use what is there and leave probing to tick.
+	room := total+p.dialing < p.c.cfg.PoolMax && !time.Now().Before(p.downUntil)
+	grow := room && (best.s.NumStreams() > 0 || best.busy())
 	// No idle connection left: while the pool may still grow, a new stream
 	// gets a connection of its own (what AnyTLS does for every stream)
 	// instead of sharing one. Streams that share a TCP connection share one
@@ -399,21 +471,35 @@ func (p *path) pickSession(ctx context.Context, avoid any) (*psess, error) {
 	// with 8 parallel downloads: 323 Mbit/s when shared, 1259-1670 with own
 	// connections, AnyTLS 1711-2055.
 	// Once the pool is full, streams share the least-loaded connection.
-	own := best != nil && best.s.NumStreams() > 0 && total+p.dialing < p.c.cfg.PoolMax
+	own := room && best.s.NumStreams() > 0
+	if grow {
+		p.dialing++
+	}
 	p.mu.Unlock()
-	if own {
-		if ps, err := p.dialSession(ctx); err == nil {
+	if !grow {
+		return best, nil
+	}
+	// The dial does not depend on ctx: if it takes too long, the stream goes on
+	// the existing connection and the new one joins the pool for the next.
+	got := make(chan *psess, 1)
+	go func() {
+		ps, _ := p.dialReserved(p.c.ctx)
+		got <- ps
+	}()
+	if !own {
+		return best, nil
+	}
+	t := time.NewTimer(ownDialWait(best.s.MinRTT()))
+	defer t.Stop()
+	select {
+	case ps := <-got:
+		if ps != nil {
 			return ps, nil
 		}
-		return best, nil
+	case <-t.C:
+	case <-ctx.Done():
 	}
-	if best != nil {
-		if grow {
-			go p.dialSession(p.c.ctx)
-		}
-		return best, nil
-	}
-	return p.dialSession(ctx)
+	return best, nil
 }
 
 // sessCost orders sessions for new streams: quiet before busy, then fewer streams.
@@ -545,9 +631,10 @@ func (p *path) tick(active bool) {
 			need = c.cfg.PoolMax - live - p.dialing
 		}
 	}
+	p.dialing += max(need, 0)
 	p.mu.Unlock()
 	for i := 0; i < need; i++ {
-		go p.dialSession(c.ctx)
+		go p.dialReserved(c.ctx)
 	}
 	p.udp.tick(active, rtt)
 }

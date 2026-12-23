@@ -6,8 +6,9 @@
 //     into large writes (C1, C2, C6);
 //   - the reader never blocks on a single slow stream: every stream has a credit
 //     based receive window, so received data always fits in its buffer (C3, C4);
-//   - windows start at 256 KiB and auto-tune up to 16 MiB per stream / session,
-//     bounded by a process-wide memory budget (spec X1);
+//   - windows start at 256 KiB and auto-tune up to 16 MiB per stream and
+//     32 MiB per session (always room for a second stream next to a paused
+//     one), bounded by a process-wide memory budget (spec X1);
 //   - streams that sent < 64 KiB in the last second are written before bulk.
 package mux
 
@@ -31,7 +32,7 @@ var (
 	ErrStalled = errors.New("mux: session stalled")
 	// ErrRejected: the first bytes from the peer were not a frame. On a client
 	// this means the server did not accept the key and answered as a web site.
-	ErrRejected     = errors.New("mux: peer does not speak the protocol (authentication rejected)")
+	ErrRejected        = errors.New("mux: peer does not speak the protocol (authentication rejected)")
 	ErrTooMany         = errors.New("mux: too many streams")
 	ErrFlowViolated    = errors.New("mux: peer exceeded flow-control window")
 	ErrControlOverflow = errors.New("mux: control write queue overflow")
@@ -77,7 +78,7 @@ type Config struct {
 	InitialStreamWindow  uint32 // 256 KiB
 	MaxStreamWindow      uint32 // 16 MiB
 	InitialSessionWindow uint32 // 1 MiB
-	MaxSessionWindow     uint32 // 16 MiB
+	MaxSessionWindow     uint32 // 32 MiB; twice MaxStreamWindow, see growFor
 	MaxStreams           int    // concurrent streams accepted from the peer, default 256
 	Budget               *Budget
 	Padding              bool          // pad the first 8 writes (handshake phase)
@@ -116,7 +117,7 @@ func (c *Config) defaults() {
 		c.InitialSessionWindow = DefaultSessionWindow
 	}
 	if c.MaxSessionWindow == 0 {
-		c.MaxSessionWindow = 16 << 20
+		c.MaxSessionWindow = 32 << 20
 	}
 	if c.MaxStreams == 0 {
 		c.MaxStreams = 256
@@ -853,6 +854,26 @@ func (s *Session) consumed(n int) {
 	}
 	s.rconsumed = 0
 	s.repoch = now
+	s.mu.Unlock()
+	s.windowUpdate(0, inc)
+}
+
+// growFor keeps the session window at least twice as large as the window one of
+// its streams just got (up to MaxSessionWindow). With equal windows a single
+// stream whose application stopped reading could hold the credit of the whole
+// session and freeze every other stream on the connection.
+func (s *Session) growFor(streamWindow uint32) {
+	want := s.cfg.MaxSessionWindow
+	if streamWindow < want/2 {
+		want = 2 * streamWindow
+	}
+	s.mu.Lock()
+	if want <= s.rwin {
+		s.mu.Unlock()
+		return
+	}
+	inc := want - s.rwin
+	s.rwin = want
 	s.mu.Unlock()
 	s.windowUpdate(0, inc)
 }

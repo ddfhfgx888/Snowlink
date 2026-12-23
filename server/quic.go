@@ -23,6 +23,9 @@ type quicListener struct {
 	addr net.Addr
 }
 
+// stopAccepting refuses new connections; the established ones keep running.
+func (q *quicListener) stopAccepting() { q.ln.Close() }
+
 func (q *quicListener) Close() error {
 	q.ln.Close()
 	return q.pc.Close()
@@ -175,6 +178,14 @@ func (s *Server) quicAccept(q *quicListener) {
 }
 
 func (s *Server) handleQUIC(c *quic.Conn) {
+	s.mu.Lock()
+	s.quicConns[c] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.quicConns, c)
+		s.mu.Unlock()
+	}()
 	cfg := s.config()
 	if s.nSessions.Load() >= int64(cfg.Limits.MaxSessions) {
 		s.serveHTTP3Fallback(c, nil, nil)
@@ -260,15 +271,7 @@ func (s *Server) handleQUIC(c *quic.Conn) {
 		c.CloseWithError(0x100, "")
 		return
 	}
-	s.mu.Lock()
-	s.quicConns[c] = user
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		delete(s.quicConns, c)
-		s.mu.Unlock()
-		s.releaseSession(user)
-	}()
+	defer s.releaseSession(user)
 
 	s.logf(0, "quic session %s user=%s mode=%d", c.RemoteAddr(), user, mode)
 	m := qcarrier.InstallMeter(c)
@@ -278,14 +281,15 @@ func (s *Server) handleQUIC(c *quic.Conn) {
 	go q.monitor(ctrl)
 	uc := s.getUserCounter(user)
 	for {
-		st, err := qcarrier.AcceptStream(c.Context(), c)
+		qs, err := c.AcceptStream(c.Context())
 		if err != nil {
-			if st == nil || c.Context().Err() != nil {
-				return
-			}
-			continue
+			return
 		}
-		go s.HandleStream(&quicCountStream{ServerStream: st, s: s, uc: uc}, user)
+		go func() {
+			if st, err := qcarrier.ReadHeader(c, qs); err == nil {
+				s.HandleStream(&quicCountStream{ServerStream: st, s: s, uc: uc}, user)
+			}
+		}()
 	}
 }
 

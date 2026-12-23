@@ -555,10 +555,17 @@ type ServerStream struct {
 // Hedge returns the hedge id from the header (0 = none).
 func (s *ServerStream) Hedge() uint64 { return s.hedge }
 
-// AcceptStream reads the header of the next proxy stream. A UDP association
-// is registered for datagrams here, before the handler sends its status byte.
-func AcceptStream(ctx context.Context, c *quic.Conn) (*ServerStream, error) {
-	ss, err := acceptStream(ctx, c)
+// Done is closed when nothing more can be sent to the client: it stopped
+// reading, the connection ended, or we closed our side.
+func (s *ServerStream) Done() <-chan struct{} { return s.s.Context().Done() }
+
+// ReadHeader reads the header of a proxy stream just accepted on c. It waits for
+// the client's first packet of this stream, so call it on a goroutine of its
+// own: in the accept loop one lost packet would hold up every later stream.
+// A UDP association is registered for datagrams here, before the handler sends
+// its status byte. On error the stream has been reset.
+func ReadHeader(c *quic.Conn, s *quic.Stream) (*ServerStream, error) {
+	ss, err := readHeader(s)
 	if err == nil && ss.kind == frame.KindUDP && dgEnabled(c) {
 		ss.dg = muxFor(c).register(ss.s.StreamID())
 		ss.dg.sendOK.Store(true)
@@ -567,15 +574,11 @@ func AcceptStream(ctx context.Context, c *quic.Conn) (*ServerStream, error) {
 	return ss, err
 }
 
-func acceptStream(ctx context.Context, c *quic.Conn) (*ServerStream, error) {
-	s, err := c.AcceptStream(ctx)
-	if err != nil {
-		return nil, err
-	}
+func readHeader(s *quic.Stream) (*ServerStream, error) {
 	cancelBad := func(e error) (*ServerStream, error) {
 		s.CancelRead(frame.CodeInternal)
 		s.CancelWrite(frame.CodeInternal)
-		return &ServerStream{s: s}, e
+		return nil, e
 	}
 	s.SetReadDeadline(time.Now().Add(10 * time.Second))
 	defer s.SetReadDeadline(time.Time{})

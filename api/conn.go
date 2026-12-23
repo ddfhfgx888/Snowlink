@@ -178,18 +178,36 @@ func (t *tcpConn) Write(b []byte) (int, error) {
 	return n, nil
 }
 
-// ReadFrom lets io.Copy(conn, src) avoid an extra buffer when no replay is pending.
+// ReadFrom lets io.Copy(conn, src) avoid an extra buffer. Until the first
+// response byte the data goes through Write, which records it for replay.
 func (t *tcpConn) ReadFrom(r io.Reader) (int64, error) {
-	t.mu.Lock()
-	direct := t.gotData || !t.recOK
-	st := t.st
-	t.mu.Unlock()
-	if rf, ok := st.(io.ReaderFrom); ok && direct {
-		n, err := rf.ReadFrom(r)
-		t.c.up.Add(uint64(n))
-		return n, err
+	var total int64
+	bp := pool.Get()
+	defer func() { pool.Put(bp) }()
+	for {
+		t.mu.Lock()
+		direct := t.gotData || !t.recOK
+		st := t.st
+		t.mu.Unlock()
+		if rf, ok := st.(io.ReaderFrom); ok && direct {
+			n, err := rf.ReadFrom(countReader{r, t.c})
+			return total + n, err
+		}
+		n, err := r.Read((*bp)[:16<<10])
+		if n > 0 {
+			k, werr := t.Write((*bp)[:n])
+			total += int64(k)
+			if werr != nil {
+				return total, werr
+			}
+		}
+		if err == io.EOF {
+			return total, nil
+		}
+		if err != nil {
+			return total, err
+		}
 	}
-	return io.Copy(writerOnly{t}, r)
 }
 
 // WriteTo lets io.Copy(dst, conn) avoid an extra copy once data flows.
@@ -232,8 +250,20 @@ func (t *tcpConn) hasData() bool {
 	return t.gotData
 }
 
-type writerOnly struct{ io.Writer }
 type readerOnly struct{ io.Reader }
+
+// countReader counts uploaded bytes as they pass, so the rates in Stats move
+// during a long upload and not only once it is over.
+type countReader struct {
+	r io.Reader
+	c *Client
+}
+
+func (cr countReader) Read(b []byte) (int, error) {
+	n, err := cr.r.Read(b)
+	cr.c.up.Add(uint64(n))
+	return n, err
+}
 
 type countWriter struct {
 	w io.Writer
@@ -452,16 +482,14 @@ type udpConn struct {
 	rmu  sync.Mutex
 	once sync.Once
 	wbuf []byte
-	rbuf []byte
 }
 
 func newUDPConn(c *Client, st carrierStream) *udpConn {
 	return &udpConn{
 		c:    c,
 		st:   st,
-		br:   bufio.NewReaderSize(st, 64<<10),
+		br:   bufio.NewReaderSize(st, 2+65535), // holds any whole record, see ReadFrom
 		wbuf: make([]byte, 0, 2048),
-		rbuf: make([]byte, 2048),
 	}
 }
 
@@ -489,18 +517,19 @@ func (u *udpConn) WriteTo(p []byte, target string) (int, error) {
 func (u *udpConn) ReadFrom(p []byte) (int, string, error) {
 	u.rmu.Lock()
 	defer u.rmu.Unlock()
-	var h [2]byte
-	if _, err := io.ReadFull(u.br, h[:]); err != nil {
+	// Take a record out of the buffer only once all of it is there: a read
+	// deadline in the middle must leave the next call at a record boundary.
+	h, err := u.br.Peek(2)
+	if err != nil {
 		return 0, "", err
 	}
-	l := int(binary.BigEndian.Uint16(h[:]))
-	if cap(u.rbuf) < l {
-		u.rbuf = make([]byte, l)
-	}
-	rec := u.rbuf[:l]
-	if _, err := io.ReadFull(u.br, rec); err != nil {
+	l := int(binary.BigEndian.Uint16(h))
+	rec, err := u.br.Peek(2 + l)
+	if err != nil {
 		return 0, "", err
 	}
+	defer u.br.Discard(2 + l)
+	rec = rec[2:]
 	from, k, err := frame.ParseAddr(rec)
 	if err != nil {
 		return 0, "", err

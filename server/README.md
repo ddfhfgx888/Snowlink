@@ -73,7 +73,7 @@ snowlink-server selfsign -name example.com -dir /etc/snowlink        # 生成自
 | `stats_listen` | 本机统计端口（如 `127.0.0.1:9090`）：`/` 返回实时 JSON 统计、`/metrics` 返回 Prometheus 指标，**不要暴露到公网** | 关闭 |
 | `subscription` | 自适应订阅链接，见下节 | 关闭 |
 
-> **热重载与优雅停机**：修改用户、限额或出站 ACL 后，执行 `sudo kill -HUP $(pidof snowlink-server)` 即可热重载配置而不断开现有连接；`SIGINT`/`SIGTERM` 会先停止接收并最多等待 5 秒优雅排空会话。
+> **热重载与优雅停机**：修改用户、限额或出站 ACL 后，执行 `sudo kill -HUP $(pidof snowlink-server)` 即可热重载配置而不断开现有连接；`SIGINT`/`SIGTERM` 会先停止接收新连接，等正在传输的流结束（最多 5 秒）再退出；没有流在传输时立即退出，客户端会收到关闭通知并自行重连。
 
 ## 订阅链接（自适应）
 

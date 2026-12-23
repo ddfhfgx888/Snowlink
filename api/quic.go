@@ -264,7 +264,12 @@ func (p *path) openUDPStream(ctx context.Context, kind byte, target string, avoi
 	st, err := qcarrier.Open(octx, conn, kind, target, hedge)
 	cancel()
 	if err != nil {
-		u.hardFail(conn, "open failed: "+err.Error())
+		// Only a dead connection says something about the UDP path. The caller
+		// may have given up, or the peer's stream limit is reached for now: this
+		// stream goes over TCP and the others keep running.
+		if conn.Context().Err() != nil {
+			u.hardFail(conn, "open failed: "+err.Error())
+		}
 		return nil, nil, err
 	}
 	u.streams.Add(1)
@@ -365,6 +370,7 @@ func (u *udpCtl) dial(ctx context.Context) (*quic.Conn, *qcarrier.Control, *cc.M
 	ports := c.cfg.UDPPorts
 	var lastErr error
 	for idx, addr := range addrs {
+		addr = addr.Unmap() // the Go resolver returns IPv4 as ::ffff:a.b.c.d, which must not get an IPv6 socket
 		if ctx.Err() != nil {
 			break
 		}

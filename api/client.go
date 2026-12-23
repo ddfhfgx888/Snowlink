@@ -26,6 +26,8 @@ type Client struct {
 	keys       auth.Keys
 	pin        []byte       // nil = verify the certificate chain
 	rejectedAt atomic.Int64 // unix nanos of the last "server answered as a web site"
+	accepted   atomic.Bool  // the server has accepted the key at least once
+	unanswered atomic.Int32 // connections in a row that ended before the server's first frame
 	budget     *mux.Budget
 
 	mu         sync.Mutex
@@ -193,6 +195,35 @@ func (c *Client) currentGen() int {
 	return c.gen
 }
 
+// keyAccepted records that the server answered in the protocol.
+func (c *Client) keyAccepted() {
+	c.accepted.Store(true)
+	c.unanswered.Store(0)
+	c.rejectedAt.Store(0)
+}
+
+// sessionUnanswered judges a session that completed TLS and ended with err
+// before the server's first frame, which it sends as soon as it accepted the
+// key. It reports whether the key counts as refused, which pauses dialing for
+// 30 s. An HTTP answer is proof: the server treated us as a web visitor. A
+// reset or a silent line is not (the site may be waiting for a request, but a
+// blocked or dying connection looks the same), so that takes several in a row,
+// and more of them when this key is known to work.
+func (c *Client) sessionUnanswered(err error) bool {
+	if !errors.Is(err, mux.ErrRejected) {
+		limit := int32(2)
+		if c.accepted.Load() {
+			limit = 5
+		}
+		if c.unanswered.Add(1) < limit {
+			return false
+		}
+	}
+	c.unanswered.Store(0)
+	c.rejectedAt.Store(time.Now().UnixNano())
+	return true
+}
+
 // ResetNetwork drops all connections and warms up again (call on Wi-Fi/cellular switch).
 func (c *Client) ResetNetwork() {
 	c.mu.Lock()
@@ -200,6 +231,8 @@ func (c *Client) ResetNetwork() {
 	paths := c.paths
 	c.active = nil
 	c.mu.Unlock()
+	c.unanswered.Store(0)
+	c.rejectedAt.Store(0)
 	for _, p := range paths {
 		p.reset()
 	}
@@ -345,14 +378,10 @@ func (c *Client) resolve(ctx context.Context, host string) ([]netip.Addr, error)
 // firstPath dials paths staggered by 250 ms and returns the first that works.
 func (c *Client) firstPath(ctx context.Context) (*path, error) {
 	c.mu.Lock()
-	if c.active != nil && !c.active.isDown() {
-		p := c.active
-		c.mu.Unlock()
-		if p.liveSessions() > 0 {
-			return p, nil
-		}
-	} else {
-		c.mu.Unlock()
+	active := c.active
+	c.mu.Unlock()
+	if active != nil && active.usable() {
+		return active, nil
 	}
 	cands := c.rankedPaths()
 	if len(cands) == 0 {
@@ -371,7 +400,7 @@ func (c *Client) firstPath(ctx context.Context) (*path, error) {
 	launch := func() {
 		p := cands[launched]
 		launched++
-		go func() { _, err := p.dialSession(dctx); ch <- res{p, err} }()
+		go func() { _, err := p.connect(dctx, nil); ch <- res{p, err} }()
 	}
 	launch()
 	timer := time.NewTimer(250 * time.Millisecond)
@@ -483,7 +512,7 @@ func (c *Client) pickPath(ctx context.Context) (*path, error) {
 	c.mu.Lock()
 	p := c.active
 	c.mu.Unlock()
-	if p != nil && !p.isDown() {
+	if p != nil && (!p.isDown() || p.usable()) {
 		if best := c.rankedPaths(); len(best) > 0 && best[0] != p && best[0].liveSessions() > 0 {
 			c.mu.Lock()
 			c.active = best[0]
@@ -585,7 +614,7 @@ func (c *Client) maintain() {
 				}
 			}
 			// overall state (reconnect asynchronously so maintain never stalls)
-			if active == nil || active.isDown() {
+			if active == nil || active.isDown() && !active.usable() {
 				if c.started.Load() && c.reconnecting.CompareAndSwap(false, true) {
 					go func() {
 						defer c.reconnecting.Store(false)
