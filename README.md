@@ -166,7 +166,7 @@ sh forks/fetch.sh mihomo sing-box xray
 sh forks/build.sh mihomo          # sing-box / xray 同理
 ```
 
-推送 `v*` 标签后，[`.github/workflows/release.yml`](.github/workflows/release.yml) 会自动基于同一提交构建服务端、全平台内核与各定制客户端并发布到 Releases。
+在 Actions 页面手动运行 [`.github/workflows/release.yml`](.github/workflows/release.yml) 并填写 `v*` 版本号，会基于同一提交构建服务端、全平台内核与各定制客户端，生成 Release 草稿；安卓包重新签名后再公开。
 
 </details>
 
