@@ -73,7 +73,7 @@ case $target in
   macos|windows|linux)
     flutter pub get
     rm -rf dist
-    dart tool/package.dart "$target" --env stable
+    dart tool/package.dart "$target" --env stable --tag "v$ver"
     for f in dist/FlClash-*; do
       case $f in *SHA256SUMS) continue ;; esac
       b=$(basename "$f")
