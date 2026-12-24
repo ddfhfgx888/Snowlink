@@ -63,7 +63,8 @@ case $target in
     fi
     printf '{"APP_ENV":"stable","RELEASE_TAG":"v%s"}' "$ver" > env.json
     flutter pub get
-    flutter build apk --dart-define-from-file=env.json --split-per-abi \
+    # Upstream's build number stays the same between our releases; Android needs it to grow.
+    flutter build apk --dart-define-from-file=env.json --split-per-abi --build-number="$(date -u +%Y%m%d)01" \
       --target-platform android-arm64,android-arm,android-x64
     for abi in arm64-v8a armeabi-v7a x86_64; do
       cp "build/app/outputs/flutter-apk/app-$abi-release.apk" "$out/FlClash-Snowlink_${ver}_$abi-$rev.apk"
