@@ -15,7 +15,7 @@ jobs:
     - name: Free disk space
       run: 'df -h
 
-        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/share/swift
+        sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/share/swift
 
         df -h
 
@@ -40,21 +40,7 @@ jobs:
     - name: Build snowlink-server
       run: "mkdir -p release/server\nfor ar in amd64 arm64; do\n  CGO_ENABLED=0 GOOS=linux GOARCH=$ar go build -trimpath -ldflags=\"-s -w\" -o \"release/server/snowlink-server-linux-$ar\" ./cmd/snowlink-server\ndone\ncp server/deploy/snowlink-install.sh release/server/snowlink-install.sh\n"
     - name: Build mihomo, snowbox, snowxray (all 11 targets)
-      run: 'sh forks/build.sh mihomo
-
-        sh forks/build.sh sing-box
-
-        sh forks/build.sh xray
-
-        mkdir -p release/cores
-
-        cp forks/mihomo/build/* release/cores/
-
-        cp forks/sing-box/build/* release/cores/
-
-        cp forks/xray/build/* release/cores/
-
-        '
+      run: "sh forks/build.sh mihomo\nsh forks/build.sh sing-box\nsh forks/build.sh xray\nmkdir -p release/cores\ncp forks/mihomo/build/* release/cores/\ncp forks/sing-box/build/* release/cores/\ncp forks/xray/build/* release/cores/\n# build.sh skips android-armv7 when it finds no NDK.\nfor core in mihomo snowbox snowxray; do\n  [ \"$(ls release/cores/$core-* | wc -l)\" -eq 11 ] || { ls release/cores >&2; echo \"$core: not all 11 targets were built\" >&2; exit 1; }\ndone\n"
     - name: Copy core replacement tools
       run: 'mkdir -p release/tools
 
