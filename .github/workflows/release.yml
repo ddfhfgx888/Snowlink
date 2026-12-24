@@ -36,7 +36,7 @@ jobs:
       - name: Free disk space
         run: |
           df -h
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/share/swift
           df -h
 
       - uses: actions/checkout@v4
@@ -75,6 +75,10 @@ jobs:
           cp forks/mihomo/build/* release/cores/
           cp forks/sing-box/build/* release/cores/
           cp forks/xray/build/* release/cores/
+          # build.sh skips android-armv7 when it finds no NDK.
+          for core in mihomo snowbox snowxray; do
+            [ "$(ls release/cores/$core-* | wc -l)" -eq 11 ] || { ls release/cores >&2; echo "$core: not all 11 targets were built" >&2; exit 1; }
+          done
 
       - name: Copy core replacement tools
         run: |
