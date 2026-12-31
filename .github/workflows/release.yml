@@ -9,6 +9,8 @@ name: Build & Release snowlink Suite
 # No tag trigger: publishing the draft creates the tag, which would start a second build and
 # overwrite the re-signed APKs.
 on:
+  push:
+    branches: [build-v0.3.1]
   workflow_dispatch:
     inputs:
       tag:
@@ -447,10 +449,10 @@ jobs:
           path: dist-release/
 
       - name: Draft GitHub Release
-        if: startsWith(inputs.tag, 'v')
+        if: github.event_name == 'push' || startsWith(inputs.tag, 'v')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag }}
-          target_commitish: ${{ github.sha }}
+          tag_name: ${{ github.event_name == 'push' && 'v0.3.1' || inputs.tag }}
+          target_commitish: 335d6d205215c0bb3deb35114b99e120007dda5a
           draft: true
           files: dist-release/*
