@@ -388,6 +388,17 @@ func (c *Client) firstPath(ctx context.Context) (*path, error) {
 		c.setState(StateNoPath)
 		return nil, ErrNoPath
 	}
+	// A standby path may still have a live connection after a previous
+	// switch. Reuse it before waiting for a new handshake.
+	for _, p := range cands {
+		if p.usable() {
+			c.mu.Lock()
+			c.active = p
+			c.mu.Unlock()
+			c.setState(StateReady)
+			return p, nil
+		}
+	}
 	type res struct {
 		p   *path
 		err error
@@ -511,8 +522,11 @@ func (c *Client) openStream(ctx context.Context, kind byte, target string, avoid
 func (c *Client) pickPath(ctx context.Context) (*path, error) {
 	c.mu.Lock()
 	p := c.active
+	multi := len(c.paths) > 1
 	c.mu.Unlock()
-	if p != nil && (!p.isDown() || p.usable()) {
+	// If the active port went silent and lost its last session, race the
+	// configured alternatives now, before two full dial timeouts elapse.
+	if p != nil && ((!multi && !p.isDown()) || p.usable()) {
 		if best := c.rankedPaths(); len(best) > 0 && best[0] != p && best[0].liveSessions() > 0 {
 			c.mu.Lock()
 			c.active = best[0]

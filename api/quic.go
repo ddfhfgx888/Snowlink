@@ -86,7 +86,7 @@ type udpCtl struct {
 	demotions  []time.Time // quality-based falls from active (flap guard)
 	lastAcked  uint64
 	lastSent   uint64
-	ackAt      time.Time
+	ackWait    time.Time // first send observed without ACK progress after idle
 	tickN      int
 }
 
@@ -146,9 +146,36 @@ func (u *udpCtl) reset() {
 	}
 	u.backoff = 0
 	u.nextProbe = time.Now().Add(time.Second)
+	u.resetMeasurementsLocked()
+}
+
+// A new carrier must earn its own throughput and loss history. Keep path
+// backoff and flap history separate so reconnecting doesn't defeat them.
+func (u *udpCtl) resetMeasurementsLocked() {
 	u.det.Reset()
-	u.policed = false
-	u.ackStall = false
+	u.policed, u.ackStall, u.capped = false, false, false
+	u.plateau, u.loss, u.ref, u.tcpRef = 0, 0, 0, 0
+	u.lastSample = qcarrier.Stats{}
+	u.lastStats, u.ackWait = time.Time{}, time.Time{}
+	u.lastAcked, u.lastSent = 0, 0
+}
+
+// Idle time is not time spent waiting for an ACK. Start the clock only
+// after new traffic, and use the independent stats timeout for silence.
+func (u *udpCtl) ackStalledLocked(now time.Time, acked, sent uint64, timeout time.Duration) bool {
+	progress, sending := acked != u.lastAcked, sent != u.lastSent
+	u.lastAcked, u.lastSent = acked, sent
+	if progress {
+		u.ackWait = time.Time{}
+		return false
+	}
+	if !sending {
+		return false
+	}
+	if u.ackWait.IsZero() {
+		u.ackWait = now
+	}
+	return now.Sub(u.ackWait) > timeout
 }
 
 func (p *path) udpModeChanged(m UDPMode) {
@@ -440,7 +467,6 @@ func (u *udpCtl) dial(ctx context.Context) (*quic.Conn, *qcarrier.Control, *cc.M
 			tr.Close()
 			conn.Close()
 		}()
-		go ctrl.Loop(nil, func(s qcarrier.Stats) { u.onStats(qc, s) })
 		return qc, ctrl, m, nil
 	}
 	if lastErr == nil {
@@ -449,10 +475,10 @@ func (u *udpCtl) dial(ctx context.Context) (*quic.Conn, *qcarrier.Control, *cc.M
 	return nil, nil, nil, lastErr
 }
 
-func (u *udpCtl) onStats(conn *quic.Conn, s qcarrier.Stats) {
+func (u *udpCtl) onStats(conn *quic.Conn, gen uint64, s qcarrier.Stats) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.conn != conn && u.state != udpProbing {
+	if u.gen != gen || (u.conn != conn && u.state != udpProbing) {
 		return
 	}
 	u.lastStats = time.Now()
@@ -524,8 +550,9 @@ func (u *udpCtl) probe(tcpRTT time.Duration, gen uint64) {
 		return
 	}
 	u.hs = appendBool(u.hs, true)
-	u.det.Reset()
+	u.resetMeasurementsLocked()
 	u.mu.Unlock()
+	go ctrl.Loop(nil, func(s qcarrier.Stats) { u.onStats(conn, gen, s) })
 	if !force {
 		// TCP reference, then UDP burst: 2 s each, sequential so they do not compete
 		tctx, tc := context.WithTimeout(ctx, 2*time.Second)
@@ -542,6 +569,11 @@ func (u *udpCtl) probe(tcpRTT time.Duration, gen uint64) {
 		}
 		uc()
 		u.mu.Lock()
+		if u.staleLocked(gen) {
+			u.mu.Unlock()
+			conn.CloseWithError(0, "")
+			return
+		}
 		loss := u.lastSample.Loss()
 		policed, _ := u.det.Policed()
 		u.tcpRef = tcpRate
@@ -567,7 +599,7 @@ func (u *udpCtl) probe(tcpRTT time.Duration, gen uint64) {
 				}
 				u.conn, u.ctrl, u.meter = conn, ctrl, meter
 				u.policed = policed
-				u.lastStats, u.ackAt = time.Now(), time.Now()
+				u.lastStats = time.Now()
 				u.lastAcked, u.lastSent = meter.Take2()
 				u.setState(udpLimited)
 				u.scheduleLocked(false)
@@ -594,8 +626,7 @@ func (u *udpCtl) probe(tcpRTT time.Duration, gen uint64) {
 	u.activeSince = time.Now()
 	u.stableSince = time.Now()
 	u.lastStats = time.Now()
-	u.ackAt = time.Now()
-	u.lastAcked, u.lastSent = 0, 0
+	u.lastAcked, u.lastSent = meter.Take2()
 	u.h = 75
 	u.ackStall = false
 	u.setState(udpActive)
@@ -616,7 +647,7 @@ func appendBool(a []bool, v bool) []bool {
 
 // ---- periodic evaluation ----
 
-func (u *udpCtl) tick(active bool, tcpRTT time.Duration) {
+func (u *udpCtl) tick(active bool, tcpRTT time.Duration, tcpBulk bool) {
 	var ccCtrl *qcarrier.Control
 	var ccMode byte
 	var ccBps uint64
@@ -646,6 +677,14 @@ func (u *udpCtl) tick(active bool, tcpRTT time.Duration) {
 		u.setState(udpTCPOnly)
 	case udpTCPOnly:
 		if now.After(u.nextProbe) {
+			// Avoid competing with a download just as it reaches full speed.
+			// Auto compares two 8 MiB bursts. Retry on the next idle tick,
+			// but don't starve a probe indefinitely on a busy connection.
+			if tcpBulk && now.Before(u.nextProbe.Add(30*time.Second)) &&
+				!u.p.c.cfg.UDPSplit && u.p.c.currentUDPMode() == UDPAuto {
+				return
+			}
+			u.gen++
 			u.setState(udpProbing)
 			gen := u.gen
 			go u.probe(tcpRTT, gen)
@@ -658,6 +697,7 @@ func (u *udpCtl) tick(active bool, tcpRTT time.Duration) {
 		if u.state == udpLimited && now.After(u.nextProbe) && u.streams.Load() == 0 {
 			// has the limit been lifted? measure again (only while nothing uses the connection)
 			u.closeConnLocked("re-probe")
+			u.gen++
 			u.setState(udpProbing)
 			gen := u.gen
 			go u.probe(tcpRTT, gen)
@@ -675,12 +715,6 @@ func (u *udpCtl) tick(active bool, tcpRTT time.Duration) {
 		srtt := u.lastSample.SRTT
 		// hard trigger: black hole (spec §9.2): we sent but nothing was acked, or server reports stopped
 		a, s := u.meter.Take2()
-		if a != u.lastAcked {
-			u.lastAcked = a
-			u.ackAt = now
-		}
-		sentSinceAck := s != u.lastSent
-		u.lastSent = s
 		bh := time.Duration(math.Max(float64(time.Second), float64(3*srtt)))
 		statsGap := now.Sub(u.lastStats)
 		if u.state == udpLimited && bh < 5*time.Second {
@@ -688,7 +722,7 @@ func (u *udpCtl) tick(active bool, tcpRTT time.Duration) {
 			// limited carries only light UDP traffic: be more patient here
 			bh = 5 * time.Second
 		}
-		noAck := sentSinceAck && now.Sub(u.ackAt) > bh
+		noAck := u.ackStalledLocked(now, a, s, bh)
 		if noAck && statsGap <= bh && u.lastSample.AckBytes > 0 && u.state != udpLimited {
 			// Our packets go unacknowledged but the server keeps reporting and
 			// delivering: the downlink is overloaded (typically a UDP rate limiter
@@ -696,7 +730,7 @@ func (u *udpCtl) tick(active bool, tcpRTT time.Duration) {
 			// putting new streams on UDP, but let the running ones finish here
 			// instead of killing them.
 			if u.state == udpActive {
-				u.p.c.logf(LogWarn, "udp %s: acks stalled for %v while the server still delivers; new streams go to TCP", u.p.host, now.Sub(u.ackAt).Round(time.Millisecond))
+				u.p.c.logf(LogWarn, "udp %s: acks stalled for %v while the server still delivers; new streams go to TCP", u.p.host, now.Sub(u.ackWait).Round(time.Millisecond))
 				u.suspectSince = now
 				u.ackStall = true
 				u.setState(udpSuspect)
@@ -705,7 +739,7 @@ func (u *udpCtl) tick(active bool, tcpRTT time.Duration) {
 		}
 		if noAck || statsGap > 2*time.Second+bh {
 			c := u.conn
-			why := fmt.Sprintf("black hole (no ack for %v, stats gap %v)", now.Sub(u.ackAt).Round(time.Millisecond), statsGap.Round(time.Millisecond))
+			why := fmt.Sprintf("black hole (ack stalled=%t, stats gap %v)", noAck, statsGap.Round(time.Millisecond))
 			u.mu.Unlock()
 			u.hardFail(c, why)
 			u.mu.Lock()

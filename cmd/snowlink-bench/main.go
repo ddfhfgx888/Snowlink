@@ -269,26 +269,29 @@ func runWork(cfg snowlink.ClientConfig, w, target string, n int64, idle, dur tim
 		start := time.Now()
 		var ticked atomic.Int64
 		tickDone := make(chan struct{})
+		var sampler sync.WaitGroup
+		var series []float64
 		if os.Getenv("BENCH_TICK") != "" {
+			sampler.Add(1)
 			go func() {
+				defer sampler.Done()
 				t := time.NewTicker(time.Second)
 				defer t.Stop()
 				var last int64
-				var series []int
+				at := start
 				for {
 					select {
 					case <-tickDone:
-						fmt.Fprintln(os.Stderr, "per-second Mbit/s:", series)
 						return
 					case <-t.C:
 						n := ticked.Load()
-						series = append(series, int((n-last)*8/1e6))
-						last = n
+						now := time.Now()
+						series = append(series, mbps(n-last, now.Sub(at)))
+						last, at = n, now
 					}
 				}
 			}()
 		}
-		defer close(tickDone)
 		var total int64
 		var mu sync.Mutex
 		for i := 0; i < streams; i++ {
@@ -317,8 +320,25 @@ func runWork(cfg snowlink.ClientConfig, w, target string, n int64, idle, dur tim
 		}
 		wg.Wait()
 		d := time.Since(start)
+		close(tickDone)
+		sampler.Wait()
 		st := c.Stats()
-		out(map[string]any{"test": w, "streams": streams, "bytes": total, "mbps": mbps(total, d), "udp": us, "mode": st.Mode, "cc": st.Congestion})
+		result := map[string]any{"test": w, "streams": streams, "bytes": total, "mbps": mbps(total, d), "udp": us, "mode": st.Mode, "cc": st.Congestion}
+		if len(series) > 0 {
+			var peak, tail float64
+			for _, rate := range series {
+				peak = max(peak, rate)
+			}
+			result["peak_mbps"] = peak
+			if len(series) >= 5 {
+				for _, rate := range series[len(series)-5:] {
+					tail += rate
+				}
+				result["last_5s_mbps"] = tail / 5
+			}
+			fmt.Fprintln(os.Stderr, "per-second Mbit/s:", series)
+		}
+		out(result)
 	case "udpping":
 		// one UDP association, a 200-byte echo every 20 ms (a game/voice-like
 		// flow); reports delivery and round-trip percentiles

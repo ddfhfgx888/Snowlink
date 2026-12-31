@@ -228,7 +228,7 @@ func (st *Stream) push(buf *[]byte, n int) error {
 // afterRead must be called with st.mu held; returns window increment to send (0 = none).
 func (st *Stream) afterReadLocked(n int) uint32 {
 	st.rconsumed += uint32(n)
-	if st.remoteFin || st.err != nil || st.rconsumed < st.rwin/4 {
+	if st.remoteFin || st.err != nil || st.rconsumed < creditThreshold(st.rwin, st.sess.cfg.MaxStreamWindow) {
 		return 0
 	}
 	inc := st.rconsumed
@@ -571,7 +571,10 @@ func (st *Stream) ReadFrom(r io.Reader) (int64, error) {
 	for {
 		pending := st.hasPendingSYN()
 		readOff := frame.HeaderLen
-		maxRead := frame.MaxPayload
+		// Include the mux header in the 16 KiB TLS plaintext budget. Four
+		// full frames then fit a batch without a short trailing TLS record.
+		// Keep accepting the original MaxPayload from all peers.
+		maxRead := frame.MaxPayload - frame.HeaderLen
 		if pending {
 			readOff = synReserve
 			maxRead = frame.MaxPayload - synReserve

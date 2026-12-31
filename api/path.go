@@ -452,17 +452,23 @@ func ownDialWait(rtt time.Duration) time.Duration {
 	return min(max(6*rtt, time.Second), 3*time.Second)
 }
 
-// pickSession returns the least-loaded usable session, dialing if needed.
-func (p *path) pickSession(ctx context.Context, avoid any) (*psess, error) {
+// openOnSession claims an idle session before releasing p.mu. Otherwise a
+// burst of parallel opens can all observe the same idle TCP connection and
+// share one congestion window while the other connections sit unused.
+func (p *path) openOnSession(ctx context.Context, kind byte, target string, avoid any, hedge uint64) (*mux.Stream, *psess, error) {
 	p.mu.Lock()
 	best, total := p.bestLocked(avoid)
 	if best == nil {
 		p.mu.Unlock()
-		return p.connect(ctx, avoid)
+		ps, err := p.connect(ctx, avoid)
+		if err != nil {
+			return nil, nil, err
+		}
+		st, err := ps.s.OpenHedged(kind, target, hedge)
+		return st, ps, err
 	}
 	// While dials keep failing, use what is there and leave probing to tick.
 	room := total+p.dialing < p.c.cfg.PoolMax && !time.Now().Before(p.downUntil)
-	grow := room && (best.s.NumStreams() > 0 || best.busy())
 	// No idle connection left: while the pool may still grow, a new stream
 	// gets a connection of its own (what AnyTLS does for every stream)
 	// instead of sharing one. Streams that share a TCP connection share one
@@ -471,14 +477,13 @@ func (p *path) pickSession(ctx context.Context, avoid any) (*psess, error) {
 	// with 8 parallel downloads: 323 Mbit/s when shared, 1259-1670 with own
 	// connections, AnyTLS 1711-2055.
 	// Once the pool is full, streams share the least-loaded connection.
-	own := room && best.s.NumStreams() > 0
-	if grow {
-		p.dialing++
+	if !room || best.s.NumStreams() == 0 {
+		st, err := best.s.OpenHedged(kind, target, hedge)
+		p.mu.Unlock()
+		return st, best, err
 	}
+	p.dialing++
 	p.mu.Unlock()
-	if !grow {
-		return best, nil
-	}
 	// The dial does not depend on ctx: if it takes too long, the stream goes on
 	// the existing connection and the new one joins the pool for the next.
 	got := make(chan *psess, 1)
@@ -486,20 +491,19 @@ func (p *path) pickSession(ctx context.Context, avoid any) (*psess, error) {
 		ps, _ := p.dialReserved(p.c.ctx)
 		got <- ps
 	}()
-	if !own {
-		return best, nil
-	}
 	t := time.NewTimer(ownDialWait(best.s.MinRTT()))
 	defer t.Stop()
 	select {
 	case ps := <-got:
 		if ps != nil {
-			return ps, nil
+			best = ps
 		}
 	case <-t.C:
 	case <-ctx.Done():
+		return nil, nil, ctx.Err()
 	}
-	return best, nil
+	st, err := best.s.OpenHedged(kind, target, hedge)
+	return st, best, err
 }
 
 // sessCost orders sessions for new streams: quiet before busy, then fewer streams.
@@ -519,11 +523,10 @@ func sessCost(s *psess) int {
 
 func (p *path) openTCPStream(ctx context.Context, kind byte, target string, avoid any, hedge uint64) (carrierStream, any, error) {
 	for i := 0; i < 2; i++ {
-		ps, err := p.pickSession(ctx, avoid)
-		if err != nil {
+		st, ps, err := p.openOnSession(ctx, kind, target, avoid, hedge)
+		if ps == nil {
 			return nil, nil, err
 		}
-		st, err := ps.s.OpenHedged(kind, target, hedge)
 		if err == nil {
 			return st, ps.s, nil
 		}
@@ -537,6 +540,7 @@ func (p *path) tick(active bool) {
 	now := time.Now()
 	p.mu.Lock()
 	idle, live := 0, 0
+	bulk := false
 	var rtt, minrtt time.Duration
 	for _, s := range p.sessions {
 		if s.s.Err() != nil {
@@ -552,6 +556,7 @@ func (p *path) tick(active bool) {
 			continue
 		}
 		live++
+		bulk = bulk || s.bulkNow()
 		total := s.s.BytesIn.Load() + s.s.BytesOut.Load()
 		s.rate = 0.5*s.rate + 0.5*float64(total-s.lastBytes)*2 // tick is 500 ms
 		s.lastBytes = total
@@ -636,7 +641,7 @@ func (p *path) tick(active bool) {
 	for i := 0; i < need; i++ {
 		go p.dialReserved(c.ctx)
 	}
-	p.udp.tick(active, rtt)
+	p.udp.tick(active, rtt, bulk)
 }
 
 func (p *path) score() int {

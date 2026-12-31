@@ -834,11 +834,21 @@ func (s *Session) effRTT() time.Duration {
 	return 100 * time.Millisecond
 }
 
+// Keep the quarter-window growth signal during ramp-up. At the ceiling,
+// return credit more often so a long RTT doesn't drain the sender between
+// updates. This changes neither the memory budget nor the advertised window.
+func creditThreshold(window, ceiling uint32) uint32 {
+	if window >= ceiling {
+		return min(window/4, 2<<20)
+	}
+	return window / 4
+}
+
 // consumed is called when the application has consumed n bytes (session window).
 func (s *Session) consumed(n int) {
 	s.mu.Lock()
 	s.rconsumed += uint32(n)
-	if s.rconsumed < s.rwin/4 {
+	if s.rconsumed < creditThreshold(s.rwin, s.cfg.MaxSessionWindow) {
 		s.mu.Unlock()
 		return
 	}
