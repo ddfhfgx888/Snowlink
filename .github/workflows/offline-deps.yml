@@ -7,14 +7,14 @@ permissions:
 jobs:
   dependencies:
     runs-on: ubuntu-latest
-    env:
-      GOMODCACHE: ${{ runner.temp }}/snowlink-modcache
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.5'
           cache: false
+      - name: Configure module cache
+        run: echo "GOMODCACHE=$RUNNER_TEMP/snowlink-modcache" >> "$GITHUB_ENV"
       - name: Download and verify root and client modules
         run: |
           go mod download all
